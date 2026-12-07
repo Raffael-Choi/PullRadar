@@ -1,0 +1,47 @@
+# Builds the addon zip and uploads it to CurseForge and GitHub Releases
+# whenever a version tag is pushed, e.g.:  git tag -a v1.0.0 -m "v1.0.0" && git push --tags
+# The tests run first; a failing test stops the release.
+#
+# Needs once, in the GitHub repo under Settings > Secrets and variables > Actions:
+#   CF_API_KEY   a CurseForge API token (https://authors.curseforge.com/#/settings/api-tokens)
+# The CurseForge project ID is in PullRadar.toc (## X-Curse-Project-ID).
+name: Package and release
+
+on:
+  push:
+    tags:
+      - "**"
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install Lua runtime for Python
+        run: pip install -r tests/requirements.txt
+
+      - name: Run tests
+        run: python tests/run.py
+
+  release:
+    needs: tests
+    runs-on: ubuntu-latest
+    env:
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}
+      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # full history for the automatic changelog
+
+      - name: Package and release
+        uses: BigWigsMods/packager@v2

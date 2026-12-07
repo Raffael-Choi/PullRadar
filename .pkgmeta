@@ -1,0 +1,14 @@
+# Packaging for BigWigsMods/packager (see .github/workflows/release.yml).
+# Files and folders starting with a dot are left out automatically.
+
+package-as: PullRadar
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - tests
+  - tools
+  - Media/logo.png
+  - README.md

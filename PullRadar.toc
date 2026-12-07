@@ -1,0 +1,67 @@
+## Interface: 16001
+## Title: |cff33d6a0Pull|rRadar
+## Notes: A slim bar on enemy nameplates that fills from green to red as you approach a mob's aggro radius. Full bar = you will pull. Learns the real radius from your pulls.
+## Author: Raffael-Choi
+## Version: @project-version@
+## Notes-deDE: Ein schlanker Balken über feindlichen Namensplaketten, der sich von grün nach rot füllt, je näher du dem Aggroradius kommst. Voller Balken = du pullst. Lernt den echten Radius aus deinen Pulls.
+## Notes-frFR: Une fine barre au-dessus des noms ennemis qui passe du vert au rouge à mesure que vous approchez du rayon d'aggro. Barre pleine = pull. Apprend le vrai rayon à partir de vos pulls.
+## Notes-esES: Una barra fina sobre las placas de nombre enemigas que pasa de verde a rojo al acercarte al radio de agro. Barra llena = pull. Aprende el radio real de tus pulls.
+## Notes-esMX: Una barra fina sobre las placas de nombre enemigas que pasa de verde a rojo al acercarte al radio de agro. Barra llena = pull. Aprende el radio real de tus pulls.
+## Notes-itIT: Una barra sottile sopra le targhette nemiche che passa dal verde al rosso man mano che ti avvicini al raggio di aggro. Barra piena = pull. Impara il raggio reale dai tuoi pull.
+## Notes-ptBR: Uma barra fina sobre as placas de nome inimigas que vai do verde ao vermelho conforme você se aproxima do raio de aggro. Barra cheia = pull. Aprende o raio real com seus pulls.
+## Notes-ruRU: Тонкая полоса над индикаторами врагов, которая заполняется от зелёного к красному по мере приближения к радиусу агро. Полная полоса = пулл. Изучает настоящий радиус по вашим пуллам.
+## Notes-koKR: 적 이름표 위의 얇은 바가 어그로 범위에 가까워질수록 초록에서 빨강으로 찹니다. 바가 가득 차면 풀링됩니다. 실제 범위를 풀링에서 학습합니다.
+## Notes-zhCN: 敌对姓名板上方的细进度条，越接近怪物的仇恨范围越从绿变红。进度条满 = 会拉怪。从你的拉怪中学习真实范围。
+## Notes-zhTW: 敵對名條上方的細進度條，越接近怪物的仇恨範圍越從綠變紅。進度條滿 = 會拉怪。從你的拉怪中學習真實範圍。
+## Category: Combat
+## Category-deDE: Kampf
+## Category-frFR: Combat
+## Category-esES: Combate
+## Category-esMX: Combate
+## Category-itIT: Combattimento
+## Category-ptBR: Combate
+## Category-ruRU: Бой
+## Category-koKR: 전투
+## Category-zhCN: 战斗
+## Category-zhTW: 戰鬥
+## IconTexture: Interface\AddOns\PullRadar\Media\PullRadar
+## AddonCompartmentFunc: PullRadar_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: PullRadar_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: PullRadar_OnAddonCompartmentLeave
+## SavedVariables: PullRadarDB
+## OptionalDeps: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0
+## X-Embeds: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0
+## X-License: GPL-3.0
+## X-Website: https://github.com/Raffael-Choi/PullRadar
+## X-Curse-Project-ID: 1859958
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
+Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
+
+Locales\enUS.lua
+Locales\deDE.lua
+Locales\frFR.lua
+Locales\esES.lua
+Locales\itIT.lua
+Locales\ptBR.lua
+Locales\ruRU.lua
+Locales\koKR.lua
+Locales\zhCN.lua
+Locales\zhTW.lua
+
+Core.lua
+Log.lua
+Defaults.lua
+Range.lua
+Tracker.lua
+Learning.lua
+Loot.lua
+Bar.lua
+Debug.lua
+Share.lua
+Options.lua
+Minimap.lua
+Version.lua
+Main.lua
