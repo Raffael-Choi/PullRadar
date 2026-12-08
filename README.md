@@ -41,7 +41,9 @@
 
 ## Install
 
-- **CurseForge app:** search for *PullRadar*.
+- **CurseForge:** get it from the
+  [PullRadar page on CurseForge](https://www.curseforge.com/wow/addons/pullradar), or
+  search for *PullRadar* in the CurseForge app.
 - **Manually:** download the latest zip from
   [Releases](https://github.com/Raffael-Choi/PullRadar/releases), unzip it and put the
   `PullRadar` folder into `World of Warcraft\_forever_\Interface\AddOns\`. Restart the game.
