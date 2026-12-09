@@ -2,7 +2,8 @@
 
     python tools/import_defaults.py "PR1:0,12.5,10.0,15.0;...|0,10.0;..."
 
-Only pulls are used (non-pulls stay personal). Existing built-in samples are replaced.
+Only pulls are used (non-pulls stay personal), and only from 3 yd on (closer ones are no real
+pulls; the model skips them too). Existing built-in samples are replaced.
 """
 
 import re
@@ -14,6 +15,7 @@ DEFAULTS = ROOT / "Defaults.lua"
 BEGIN, END = "-- BEGIN BUILT-IN SAMPLES", "-- END BUILT-IN SAMPLES"
 # numbers always have exactly one decimal in an export, so a cut-off entry ("15.") fails
 PULL = re.compile(r"^(-?\d+),(\d+\.\d),(\d+\.\d),(\d+\.\d)$")
+MIN_PULL_DISTANCE = 3  # as in Learning.lua
 
 
 def parse(export: str):
@@ -28,7 +30,7 @@ def parse(export: str):
         if not match:
             continue
         ld, d, lo, hi = int(match[1]), float(match[2]), float(match[3]), float(match[4])
-        if -60 <= ld <= 60 and 0 <= lo <= d <= hi <= 100:
+        if -60 <= ld <= 60 and 0 <= lo <= d <= hi <= 100 and d >= MIN_PULL_DISTANCE:
             samples.append((ld, d, lo, hi))
     if not samples:
         raise ValueError("no pulls found in the export")

@@ -261,14 +261,18 @@ end
 -- Logs a pull, then learns from it or tells (in the debug window) why not.
 -- pull: the mob's state and what was measured just before (taken at the pull, so a waiting
 -- pull is not changed by later measurements), when it happened and how it was recognized.
+-- Pulls while you already fight (adds, chain pulls) are not logged: they say nothing about the
+-- radius but are most of all pulls, and would push the telling entries out of the log.
 local function Finish(pull, now, reason, message)
-  ns.LogPull(pull.entry, reason or (pull.looting and "loot" or "learned"), {
-    grp = pull.grp,
-    how = pull.how,
-    loot = pull.looting,
-    late = pull.waited and now - pull.at or nil,
-    fight = pull.fightAt and pull.fightAt - pull.at or nil,
-  })
+  if reason ~= "combat" then
+    ns.LogPull(pull.entry, reason or (pull.looting and "loot" or "learned"), {
+      grp = pull.grp,
+      how = pull.how,
+      loot = pull.looting,
+      late = pull.waited and now - pull.at or nil,
+      fight = pull.fightAt and pull.fightAt - pull.at or nil,
+    })
+  end
   if reason then
     ns.DebugEvent(message)
     return

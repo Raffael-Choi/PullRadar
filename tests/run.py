@@ -70,7 +70,7 @@ def check_import_defaults():
     import import_defaults as tool
 
     problems = []
-    samples = tool.parse("PR1:0,12.5,10.0,15.0;2,9.0,5.0,10.0;999,1,1,1|0,8.0")
+    samples = tool.parse("PR1:0,12.5,10.0,15.0;2,9.0,5.0,10.0;999,1,1,1;1,2.0,0.5,5.0|0,8.0")
     if samples != [(0, 12.5, 10.0, 15.0), (2, 9.0, 5.0, 10.0)]:
         problems.append(f"import_defaults.parse returned {samples}")
     lua = luajit21.LuaRuntime()

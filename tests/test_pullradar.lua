@@ -331,8 +331,10 @@ check(samples() == 1, "after your own cast: nothing learned")
 Approach("np3", { level = 30 }, 11, { beforePull = function() FireEvent("PLAYER_ENTER_COMBAT") end })
 check(samples() == 1, "after your own melee attack: nothing learned")
 PLAYER.combat = true
+local logBeforeFight = #PullRadarDB.log
 Approach("np4", { level = 30 }, 11)
 check(samples() == 1, "already in combat: nothing learned")
+check(#PullRadarDB.log == logBeforeFight, "already in combat: not logged either (adds would flood the log)")
 Approach("np5", { level = 30 }, 11, { target = "pet" })
 check(samples() == 1, "mob attacks your pet: nothing learned")
 Approach("np6", { level = -1 }, 11)

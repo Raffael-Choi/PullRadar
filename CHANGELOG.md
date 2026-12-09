@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1
+
+- Better starting values: the built-in data now holds 68 real pulls instead of 24, so a
+  fresh install starts closer to the real radius (about 12 yd at equal level).
+- The pull log no longer records pulls while you are already fighting (adds, chain pulls).
+  They were most of the log and pushed the useful entries out.
+
 ## 1.0.0
 
 First release for World of Warcraft: Forever.
