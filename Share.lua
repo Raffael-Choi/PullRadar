@@ -27,46 +27,35 @@ local function DoImport()
 end
 
 local function Create()
-  dialog = CreateFrame("Frame", "PullRadarShareDialog", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  dialog:SetSize(480, 110)
+  dialog = CreateFrame("Frame", "PullRadarShareDialog", UIParent, "BackdropTemplate")
+  dialog:SetSize(500, 130)
   dialog:SetPoint("CENTER")
-  dialog:SetFrameStrata("DIALOG")
+  dialog:SetFrameStrata("DIALOG") -- (above the options window)
   dialog:SetClampedToScreen(true)
   dialog:SetMovable(true)
   dialog:EnableMouse(true)
   dialog:RegisterForDrag("LeftButton")
   dialog:SetScript("OnDragStart", dialog.StartMoving)
   dialog:SetScript("OnDragStop", dialog.StopMovingOrSizing)
-  if dialog.SetBackdrop then
-    dialog:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-    dialog:SetBackdropColor(0.03, 0.04, 0.06, 0.95)
-    dialog:SetBackdropBorderColor(0.2, 0.84, 0.63, 0.8)
-  end
+  ns.UI.DialogBorder(dialog)
   if UISpecialFrames then
     table.insert(UISpecialFrames, "PullRadarShareDialog") -- Esc closes it
   end
 
-  title = dialog:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  title:SetPoint("TOPLEFT", dialog, "TOPLEFT", 14, -12)
+  title = ns.UI.Text(dialog, "GameFontNormal")
+  title:SetPoint("TOPLEFT", dialog, "TOPLEFT", 24, -22)
 
   editBox = CreateFrame("EditBox", nil, dialog, "InputBoxTemplate")
   editBox:SetSize(446, 24)
-  editBox:SetPoint("TOPLEFT", dialog, "TOPLEFT", 18, -36)
+  editBox:SetPoint("TOPLEFT", dialog, "TOPLEFT", 28, -46)
   editBox:SetAutoFocus(false)
   editBox:SetMaxLetters(0)
   editBox:SetScript("OnEscapePressed", function() dialog:Hide() end)
 
-  local closeButton = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")
-  closeButton:SetSize(100, 22)
-  closeButton:SetPoint("BOTTOMRIGHT", dialog, "BOTTOMRIGHT", -12, 12)
-  closeButton:SetText(CLOSE or "Close")
-  closeButton:SetScript("OnClick", function() dialog:Hide() end)
-
-  importButton = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")
-  importButton:SetSize(100, 22)
+  local closeButton = ns.UI.Button(dialog, CLOSE or "Close", function() dialog:Hide() end)
+  closeButton:SetPoint("BOTTOMRIGHT", dialog, "BOTTOMRIGHT", -20, 20)
+  importButton = ns.UI.Button(dialog, L.IMPORT_BUTTON, DoImport)
   importButton:SetPoint("RIGHT", closeButton, "LEFT", -8, 0)
-  importButton:SetText(L.IMPORT_BUTTON)
-  importButton:SetScript("OnClick", DoImport)
 end
 
 function ns.ShowExport()

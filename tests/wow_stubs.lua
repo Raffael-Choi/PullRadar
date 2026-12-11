@@ -26,6 +26,7 @@ function issecretvalue(v) return v == SECRET end
 
 -- Frames
 local allFrames = {}
+ALL_FRAMES = allFrames
 local function newRegion()
   local r = { points = {}, shown = true }
   function r:SetPoint(...) self.points[#self.points + 1] = { ... } end
@@ -33,11 +34,22 @@ local function newRegion()
   function r:Show() self.shown = true end
   function r:Hide() self.shown = false end
   function r:IsShown() return self.shown end
+  function r:IsVisible() return self.shown and (self.parent == nil or self.parent:IsVisible()) end
   r._alpha = 1
   function r:SetAlpha(a) self._alpha = a end
   function r:GetAlpha() return self._alpha end
   function r:SetSize(w, h) self.width, self.height = w, h end
   function r:SetHeight(h) self.height = h end
+  function r:SetWidth(w) self.width = w end
+  function r:GetScale() return self.scale or 1 end
+  function r:SetToplevel() end
+  function r:SetMaxLines(n) self.maxLines = n end
+  function r:GetStringWidth() return 6 * #(self:GetText() or "") end
+  function r:EnableMouseWheel() end
+  function r:GetTextWidth() return 6 * #(self:GetText() or "") end
+  function r:SetID(id) self.id = id end
+  function r:SetChecked(on) self.checked = on end
+  function r:GetChecked() return self.checked end
   function r:SetTexture(t) self.texturePath = t end
   function r:SetVertexColor(r_, g, b, a) self.vertexColor = { r_, g, b, a } end
   function r:SetBlendMode(m) self.blend = m end
@@ -45,7 +57,8 @@ local function newRegion()
   -- used by LibDBIcon
   function r:GetParent() return self.parent end
   function r:SetMovable() end
-  function r:EnableMouse() end
+  function r:EnableMouse(on) self.mouseEnabled = on end
+  function r:SetWordWrap() end
   function r:StartMoving() end
   function r:StopMovingOrSizing() end
   function r:SetClampedToScreen() end
@@ -62,13 +75,16 @@ local function newRegion()
   function r:HighlightText() self.highlighted = true end
   function r:SetFocus() self.focused = true end
   function r:ClearFocus() self.focused = false end
-  function r:SetFrameStrata() end
+  function r:SetFrameStrata(strata) self.strata = strata end
   function r:SetFixedFrameStrata() end
-  function r:SetFrameLevel() end
+  function r:SetFrameLevel(level) self.level = level end
+  function r:GetFrameLevel() return self.level or 1 end
   function r:SetFixedFrameLevel() end
   function r:RegisterForClicks() end
   function r:RegisterForDrag() end
   function r:SetHighlightTexture() end
+  function r:SetNormalTexture() end
+  function r:SetPushedTexture() end
   function r:LockHighlight() end
   function r:UnlockHighlight() end
   function r:SetTexCoord(...) self.texCoord = { ... } end
@@ -114,7 +130,17 @@ function CreateFrame(frameType, name, parent)
   end
   -- StatusBar
   function f:SetMinMaxValues(lo, hi) self.min, self.max = lo, hi end
-  function f:SetValue(v) self.value = v end
+  function f:SetValue(v)
+    local changed = self.value ~= v
+    self.value = v
+    if changed and self.scripts.OnValueChanged then self.scripts.OnValueChanged(self, v) end
+  end
+  -- Slider
+  function f:SetOrientation() end
+  function f:SetValueStep(step) self.step = step end
+  function f:SetObeyStepOnDrag() end
+  function f:SetThumbTexture(tex) self.thumb = self.thumb or self:CreateTexture(); self.thumb:SetTexture(tex) end
+  function f:GetThumbTexture() return self.thumb end
   function f:GetValue() return self.value end
   function f:SetStatusBarTexture(tex) self.texture = tex; self.statusTexture = self.statusTexture or self:CreateTexture() end
   function f:GetStatusBarTexture() return self.statusTexture end
@@ -328,6 +354,8 @@ GROUP_MEMBERS = {}
 function UnitExists(unit)
   return unit == "player" or UNITS[unit] ~= nil or NAMED_UNITS[unit] ~= nil or GROUP_MEMBERS[unit] == true
 end
+function UnitOnTaxi() return PLAYER.taxi == true end
+function UnitGUID(unit) local u = UNITS[unit]; return u and u.guid end
 function UnitCreatureType(unit) return "Humanoid" end
 function UnitClassification(unit) local u = UNITS[unit]; return u and u.cls or "normal" end
 

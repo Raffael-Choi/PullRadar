@@ -22,6 +22,7 @@ LOCALES = ["deDE", "frFR", "esES", "esMX", "itIT", "ptBR", "ruRU", "koKR", "zhCN
 
 SCENARIOS = [
     ("test_pullradar.lua", None),
+    ("test_features.lua", None),
     ("test_startup.lua", "learned"),
     ("test_startup.lua", "custombase"),
     ("test_startup.lua", "brokenpanel"),

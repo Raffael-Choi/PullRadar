@@ -1,5 +1,5 @@
 -- Events and the update loop: measures every enemy nameplate ten times a second,
--- learns from pulls and non-pulls, warns, and animates the bars every frame.
+-- learns from pulls, non-pulls and walk-bys, warns, and animates the bars every frame.
 
 local addonName, ns = ...
 local issecretvalue, Flag = ns.issecretvalue, ns.Flag
@@ -34,10 +34,12 @@ local function UpdateAll()
     end
   end
 
-  local debugTarget
+  local debugTarget, danger
+  local stealthed = ns.GetStealth() == true
   local looting = ns.IsLooting(now)
   for unit, overlay in pairs(bars) do
     local state = unitState[unit]
+    state.fill = nil
     local hostile = ns.IsHostileNPC(unit)
     local inCombat = Flag(UnitAffectingCombat(unit))
     if hostile and state.inCombat == false and inCombat == true then
@@ -45,6 +47,9 @@ local function UpdateAll()
     end
     if state.inCombat == true and inCombat == false then
       state.calmSince = now -- a mob that just left combat (reset, evade) ignores you for a moment
+    end
+    if inCombat ~= false then
+      state.passed = nil    -- no walk-by: it noticed someone
     end
     state.inCombat = inCombat
 
@@ -62,9 +67,13 @@ local function UpdateAll()
       state.levelDiff, state.exactLevel, state.time = levelDiff, exactLevel, now
       if estimate then
         local radius = ns.PredictRadius(levelDiff)
-        -- while you loot, open or gather, mobs notice you from a bit further (learned)
-        local shownRadius = looting and math.min(radius + ns.model.lootBonus, db.maxRadius) or radius
+        local shownRadius = ns.GetShownRadius(radius, looting, stealthed)
         local fill = ns.GetFill(estimate, shownRadius)
+        state.fill, state.shownRadius = fill, shownRadius
+        -- the most dangerous mob is the one deepest inside its radius, or closest to it
+        if fill > 0 and (not danger or estimate - shownRadius < danger.estimate - danger.shownRadius) then
+          danger = state
+        end
 
         -- warning: once when the bar becomes full (any mob, even if its bar is hidden)
         if fill >= 1 and not state.full then
@@ -74,13 +83,15 @@ local function UpdateAll()
 
         if not db.focusOnly or IsFocus(unit) then
           ns.SetBarTarget(overlay, fill)
+          ns.SetBarYards(overlay, estimate - shownRadius)
         else
           ns.HideBar(overlay)
         end
 
         ns.CheckNonPull(state, now, radius)
+        ns.CheckPass(state, now)
         if db.debug and Flag(UnitIsUnit(unit, "target")) == true then
-          debugTarget = { state = state, radius = shownRadius, fill = fill }
+          debugTarget = { state = state, radius = radius, shownRadius = shownRadius, fill = fill }
         end
       else
         ns.HideBar(overlay)
@@ -94,6 +105,7 @@ local function UpdateAll()
   ns.CheckPendingPull(now)
   ns.LearnFromPulls(pulls, now)
   ns.RememberPlayerState()
+  ns.UpdateHud(danger)
 
   if db.debug then
     ns.UpdateDebug(debugTarget, {
@@ -115,7 +127,12 @@ local function AddUnit(unit)
   end
   bars[unit] = ns.GetOverlay(plate)
   -- addedAt: when the mob appeared (a fresh spawn ignores you for a few seconds)
-  unitState[unit] = { unit = unit, inCombat = Flag(UnitAffectingCombat(unit)), addedAt = GetTime() }
+  unitState[unit] = {
+    unit = unit,
+    guid = UnitGUID and ns.Plain(UnitGUID(unit)) or nil,
+    inCombat = Flag(UnitAffectingCombat(unit)),
+    addedAt = GetTime(),
+  }
 end
 
 local function RemoveUnit(unit)
@@ -126,8 +143,10 @@ local function RemoveUnit(unit)
   if overlay then
     overlay:Hide()
   end
-  if unitState[unit] then
-    unitState[unit].removed = true -- a pull still waiting for confirmation cannot be checked anymore
+  local state = unitState[unit]
+  if state then
+    state.removed = true -- a pull still waiting for confirmation cannot be checked anymore
+    ns.FinishPass(state, GetTime())
   end
   bars[unit] = nil
   unitState[unit] = nil
@@ -187,6 +206,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, ...)
       ns.CreateOptions()
       ns.CreateMinimapButton()
       ns.InitVersionCheck()
+      ns.ApplyHud()
       if ns.db.debug then
         ns.SetDebugShown(true)
       end
@@ -199,6 +219,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, ...)
     for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
       AddUnit(plate.namePlateUnitToken)
     end
+    ns.ApplyBars() -- (a texture from another addon is there only now)
   elseif event == "NAME_PLATE_UNIT_ADDED" then
     AddUnit(arg1)
   elseif event == "NAME_PLATE_UNIT_REMOVED" then

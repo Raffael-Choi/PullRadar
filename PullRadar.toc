@@ -52,16 +52,22 @@ Locales\zhCN.lua
 Locales\zhTW.lua
 
 Core.lua
+UI.lua
 Log.lua
 Defaults.lua
 Range.lua
 Tracker.lua
 Learning.lua
 Loot.lua
+Stealth.lua
+BarStyle.lua
 Bar.lua
+Windows.lua
+Hud.lua
 Debug.lua
 Share.lua
 Options.lua
+OptionsWindow.lua
 Minimap.lua
 Version.lua
 Main.lua

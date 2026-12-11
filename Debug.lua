@@ -7,8 +7,8 @@ local L = ns.L
 local frame, text
 
 local function Create()
-  frame = CreateFrame("Frame", "PullRadarDebugFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  frame:SetSize(330, 265)
+  frame = CreateFrame("Frame", "PullRadarDebugFrame", UIParent, "BackdropTemplate")
+  frame:SetSize(360, 310)
   frame:SetPoint("TOP", UIParent, "TOP", 0, -140)
   frame:SetFrameStrata("HIGH")
   frame:SetClampedToScreen(true)
@@ -17,11 +17,7 @@ local function Create()
   frame:RegisterForDrag("LeftButton")
   frame:SetScript("OnDragStart", frame.StartMoving)
   frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
-  if frame.SetBackdrop then
-    frame:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-    frame:SetBackdropColor(0.03, 0.04, 0.06, 0.85)
-    frame:SetBackdropBorderColor(0.2, 0.84, 0.63, 0.8)
-  end
+  ns.UI.TooltipBorder(frame, 0.85)
   text = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   text:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -10)
   text:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 10)
@@ -49,7 +45,7 @@ local function Yes(value)
   return value and L.YES or L.NO
 end
 
--- target: nil, or { state = mob state, radius = yards, fill = 0..1 }
+-- target: nil, or { state = mob state, radius = yards, shownRadius = where the bar is full, fill = 0..1 }
 -- player: { inCombat, stealthed, looting, position }
 function ns.UpdateDebug(target, player)
   if not frame or not frame:IsShown() then
@@ -60,8 +56,9 @@ function ns.UpdateDebug(target, player)
     ns.TITLE .. " " .. L.DEBUG_TITLE,
     string.format(L.DEBUG_YOU, Yes(player.inCombat), Yes(player.stealthed),
       player.position and L.ACTIVE or L.FINE_INACTIVE),
-    string.format(L.DEBUG_MODEL, ns.Num(ns.PredictRadius(0)), ns.Num(model.b), model.n, model.safe, model.builtin),
+    string.format(L.DEBUG_MODEL, ns.Num(ns.PredictRadius(0)), ns.Num(model.b), model.n, model.safe, model.passes, model.builtin),
     string.format(L.DEBUG_LOOT, Yes(player.looting), ns.Num(model.lootBonus), model.loot, ns.LOOT_MIN_SAMPLES),
+    string.format(L.DEBUG_STEALTH, ns.StealthPercent(), model.stealth, ns.STEALTH_MIN_SAMPLES),
     " ",
   }
 
@@ -80,7 +77,8 @@ function ns.UpdateDebug(target, player)
     end
     lines[#lines + 1] = string.format(L.DEBUG_TRACKING, s.particles and #s.particles or 0,
       s.speed and ns.Num(s.speed) or "?", s.restarts or 0)
-    lines[#lines + 1] = string.format(L.DEBUG_RADIUS, ns.Num(target.radius), math.floor(target.fill * 100 + 0.5))
+    lines[#lines + 1] = string.format(L.DEBUG_RADIUS, ns.Num(target.radius), ns.Num(target.shownRadius),
+      math.floor(target.fill * 100 + 0.5))
   end
 
   lines[#lines + 1] = " "

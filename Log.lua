@@ -1,6 +1,7 @@
 -- Pull log: a quiet record of every pull PullRadar saw (learned or ignored, and why; pulls
--- while you already fight are left out) and every non-pull, with the context needed to
--- understand odd values later: zone, mob, movement, how the pull was recognized.
+-- while you already fight or by others in your group are left out) and every non-pull, with
+-- the context needed to understand odd values later: zone, mob, movement, how the pull was
+-- recognized.
 -- Stored in PullRadarDB.log (newest last, at most MAX_LOG entries).
 -- Nothing is shown in game; it is read from the SavedVariables file for analysis.
 

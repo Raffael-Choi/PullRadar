@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0
+
+- **New options window** (`/pr`, or left-click on the minimap button): an overview of what
+  PullRadar learned, with a chart and your last pulls, and all settings with live previews.
+- **Better bars:** larger, with the game's own texture and border and a soft glow when full.
+  Choose texture (also those of your other addons), border, width and thickness, and show the
+  yards left next to the bar if you like.
+- **Extra bar** (`/pr hud`, off by default): a larger bar at a fixed place for the most
+  dangerous mob, with its name and the yards left. Move it with `/pr move`.
+- **Color-blind colors** (`/pr colors`): blue, white and orange.
+- **Stealth:** pulls while you are stealthed are learned on their own. From four of them on,
+  the bars use the shorter radius while you are stealthed.
+- **Learns from walk-bys:** a mob that lets you pass shows that its radius is smaller. Counts
+  little for now, because a wall between you looks the same.
+- The pull log leaves out pulls by others in your group, which filled it in dungeons.
+
 ## 1.0.1
 
 - Better starting values: the built-in data now holds 68 real pulls instead of 24, so a

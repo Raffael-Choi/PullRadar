@@ -169,9 +169,7 @@ local c2, c3, c10 = barColor("nameplate2"), barColor("nameplate3"), barColor("na
 check(c2 and c2[2] > c2[1] and c2[2] > 0.8, string.format("10 %% filled: green (%.2f %.2f %.2f)", c2[1], c2[2], c2[3]))
 check(c3 and c3[1] == 1 and c3[2] > 0.35 and c3[2] < 0.6, string.format("77 %% filled: orange (%.2f %.2f %.2f)", c3[1], c3[2], c3[3]))
 check(c10 and c10[1] == 1 and c10[2] < 0.25, string.format("full: red (%.2f %.2f %.2f)", c10[1], c10[2], c10[3]))
-local gradient = overlay("nameplate10").bar:GetStatusBarTexture().gradient
-check(gradient and gradient[1] == "VERTICAL" and gradient[3].r == 1 and gradient[2].r < 1, "fill shaded top to bottom in the bar color")
-local glowColor = overlay("nameplate10").glow.vertexColor
+local glowColor = overlay("nameplate10").glow.border.LEFT.vertexColor
 check(glowColor and glowColor[1] == 1 and glowColor[2] < 0.25, "glow red when full")
 
 local plate3 = UNITS.nameplate3.plate
@@ -204,49 +202,53 @@ CVARS.nameplateOccludedAlphaMult = "1"
 ---------------------------------------------------------------------------
 -- Options panel, addon compartment
 ---------------------------------------------------------------------------
-local S = SETTINGS.settings
-check(SETTINGS.registered[1] and SETTINGS.registered[1].name == "PullRadar", "options category registered")
-for _, key in ipairs({ "enabled", "leadDistance", "scale", "offsetY", "los", "minimap", "learnMessages", "baseRadius" }) do
-  check(S["PULLRADAR_" .. key] ~= nil, "option exists: " .. key)
+check(SETTINGS.registered[1] and SETTINGS.registered[1].name == "PullRadar", "entry in the game's options")
+check(#SETTINGS.initializers == 1 and SETTINGS.initializers[1].kind == "button", "... with a button")
+SETTINGS.initializers[1].onClick()
+check(ns.optionsWindow and ns.optionsWindow:IsShown(), "... that opens the options window")
+slash("")
+check(not ns.optionsWindow:IsShown(), "/pr closes it again")
+slash("")
+check(ns.optionsWindow:IsShown(), "... and opens it")
+local C = ns.optionControls
+local function click(control) control.scripts.OnClick(control) end
+for _, key in ipairs({ "enabled", "leadDistance", "scale", "offsetY", "los", "minimap", "learnMessages", "baseRadius",
+                       "hudScale", "move", "test", "export", "import", "forget", "commands", "reset" }) do
+  check(C[key] ~= nil, "option exists: " .. key)
 end
 -- the sliders allow what the commands allow (and their error messages name)
 for key, range in pairs({ leadDistance = { 5, 40 }, scale = { 0.5, 3 }, offsetY = { -50, 100 }, baseRadius = { 5, 45 } }) do
-  local options = S["PULLRADAR_" .. key].options
-  check(options.min == range[1] and options.max == range[2],
-    string.format("slider %s: %s to %s, was %s to %s", key, range[1], range[2], tostring(options.min), tostring(options.max)))
+  check(C[key].min == range[1] and C[key].max == range[2],
+    string.format("slider %s: %s to %s, was %s to %s", key, range[1], range[2], tostring(C[key].min), tostring(C[key].max)))
 end
-local headers, buttons = 0, {}
-for _, init in ipairs(SETTINGS.initializers) do
-  if init.kind == "header" then headers = headers + 1 end
-  if init.kind == "button" then buttons[#buttons + 1] = init end
+for _, key in ipairs({ "focusOnly", "colorblind", "warnSound", "warnFlash", "hud", "debug" }) do
+  check(C[key] ~= nil and not C[key].Get(), "option exists and is off by default: " .. key)
 end
-local function button(name) for _, b in ipairs(buttons) do if b.name == name then return b end end end
-check(headers == 4 and #buttons == 4, "four sections and four buttons, were " .. headers .. " and " .. #buttons)
-for _, key in ipairs({ "focusOnly", "warnSound", "warnFlash", "debug" }) do
-  check(S["PULLRADAR_" .. key] ~= nil and S["PULLRADAR_" .. key].default == false, "option exists and is off by default: " .. key)
-end
-S.PULLRADAR_leadDistance:SetValue(20.4)
+C.leadDistance:SetValue(20.4)
 check(PullRadarDB.leadDistance == 20, "lead slider rounds to whole yards")
-S.PULLRADAR_scale:SetValue(1.26)
+C.scale:SetValue(1.26)
 check(math.abs(PullRadarDB.scale - 1.3) < 1e-9 and overlay("nameplate3").scale == PullRadarDB.scale, "size slider applies at once")
-check(S.PULLRADAR_leadDistance.options.formatter(20) == "20 yd", "slider label shows yards")
-S.PULLRADAR_enabled:SetValue(false)
-check(PullRadarDB.enabled == false and S.PULLRADAR_enabled:GetValue() == false, "checkbox writes the setting")
-S.PULLRADAR_enabled:SetValue(true)
-S.PULLRADAR_los:SetValue(true)
-check(CVARS.nameplateOccludedAlphaMult == "0.4" and S.PULLRADAR_los:GetValue() == true, "line-of-sight checkbox")
-S.PULLRADAR_los:SetValue(false)
-check(CVARS.nameplateOccludedAlphaMult == "1", "line-of-sight checkbox off")
-button("Forget learned pulls").onClick()
+slash("lead 33")
+settle(6)
+check(C.leadDistance:GetValue() == 33 and PullRadarDB.leadDistance == 33, "the open window follows changes made by command")
+click(C.enabled)
+check(PullRadarDB.enabled == false and C.enabled.Get() == false, "switch writes the setting")
+click(C.enabled)
+click(C.los)
+check(CVARS.nameplateOccludedAlphaMult == "0.4" and C.los.Get() == true, "line-of-sight switch")
+click(C.los)
+check(CVARS.nameplateOccludedAlphaMult == "1", "line-of-sight switch off")
+click(C.forget)
 check(SETTINGS.popup == "PULLRADAR_FORGET" and StaticPopupDialogs.PULLRADAR_FORGET.OnAccept, "forget asks for confirmation")
-local notifiedBefore = SETTINGS.notified
-button("Reset settings").onClick()
-check(PullRadarDB.leadDistance == 15 and PullRadarDB.scale == 1 and SETTINGS.notified > notifiedBefore, "reset button resets and refreshes the panel")
+click(C.test)
+check(#SOUNDS == 1, "the test button plays the warning")
+wipe(SOUNDS)
+click(C.reset)
+check(PullRadarDB.leadDistance == 15 and PullRadarDB.scale == 1, "reset button resets")
 slash("")
-check(SETTINGS.opened == 42, "/pr opens the options")
-SETTINGS.opened = nil
 PullRadar_OnAddonCompartmentClick("PullRadar", "LeftButton")
-check(SETTINGS.opened == 42, "minimap addon menu opens the options")
+check(ns.optionsWindow:IsShown(), "minimap addon menu opens the options")
+slash("")
 PullRadar_OnAddonCompartmentEnter("PullRadar", UIParent)
 check(GameTooltip.shown and GameTooltip.title:find("Radar") and #GameTooltip.lines >= 3, "minimap addon menu tooltip with status")
 PullRadar_OnAddonCompartmentLeave("PullRadar", UIParent)
@@ -264,9 +266,9 @@ mm.scripts.OnEnter(mm)
 local tipText = table.concat(LDBIcon.tooltip.lines or {}, " | ")
 check(tipText:find("Radar") and tipText:find("Left%-click: options") and tipText:find("Right%-click"), "minimap tooltip: " .. tipText)
 mm.scripts.OnLeave(mm)
-SETTINGS.opened = nil
 mm.scripts.OnClick(mm, "LeftButton")
-check(SETTINGS.opened == 42, "left-click opens the options")
+check(ns.optionsWindow:IsShown(), "left-click opens the options")
+slash("")
 mm.scripts.OnClick(mm, "RightButton")
 check(PullRadarDB.enabled == false and lastOutput():find("Bars off"), "right-click hides the bars")
 mm.scripts.OnClick(mm, "RightButton")
@@ -275,9 +277,9 @@ slash("minimap")
 check(not mm:IsShown() and PullRadarDB.minimap.hide == true and lastOutput():find("hidden"), "/pr minimap hides the button")
 slash("minimap")
 check(mm:IsShown() and PullRadarDB.minimap.hide == false, "/pr minimap shows it again")
-S.PULLRADAR_minimap:SetValue(false)
-check(not mm:IsShown() and S.PULLRADAR_minimap:GetValue() == false, "options checkbox hides the button")
-button("Reset settings").onClick()
+click(C.minimap)
+check(not mm:IsShown() and C.minimap.Get() == false, "the switch in the options hides the button")
+click(C.reset)
 check(mm:IsShown() and PullRadarDB.minimap.hide == false, "reset shows the button again")
 mm.scripts.OnDragStart(mm)
 mm.scripts.OnUpdate(mm)
@@ -493,14 +495,15 @@ end
 PLAYER.x, PLAYER.y = nil, nil
 
 ---------------------------------------------------------------------------
--- Stealth: nothing is learned while stealthed
+-- Stealth: pulls say nothing about the normal radius (more: test_features.lua)
 ---------------------------------------------------------------------------
 slash("forget")
 PLAYER.stealthed = true
 Approach("sneak", { level = 30 }, 11)
-check(samples() == 0, "pull while stealthed: nothing learned")
-check(ns.debugEvents[1] and ns.debugEvents[1]:find("stealthed"), "debug log says why: " .. tostring(ns.debugEvents[1]))
+check(samples() == 0, "pull while stealthed: the normal radius does not learn from it")
+check(ns.debugEvents[1] and ns.debugEvents[1]:find("stealth pull"), "debug log says so: " .. tostring(ns.debugEvents[1]))
 PLAYER.stealthed = false
+slash("forget")
 
 ---------------------------------------------------------------------------
 -- Non-pulls: standing well inside the expected radius without a pull
@@ -532,7 +535,7 @@ settle(90)
 check(#safe == 1, "no non-pull when not clearly inside")
 ResetWorld()
 slash("status")
-check(outputHas("Also using 1 non%-pulls and 0 built%-in pulls"), "status mentions non-pulls")
+check(outputHas("Also using 1 non%-pulls, 0 walk%-bys and 0 built%-in pulls"), "status mentions non-pulls")
 
 ---------------------------------------------------------------------------
 -- Export and import
@@ -746,10 +749,8 @@ check(entry and entry.res == "learned" and entry.mob == "Gnoll Brute" and entry.
   and entry.d == 12.5 and entry.slo == 10 and entry.shi == 15 and entry.how == "target" and entry.grp == 1
   and entry.zone == "Elwynn Forest" and entry.sub == "Jasperlode Mine" and entry.plvl == 30 and type(entry.t) == "number",
   "learned pull is logged with its context")
-PLAYER.stealthed = true
-Approach("logged2", { level = 30 }, 11)
-check(PullRadarDB.log[#PullRadarDB.log].res == "stealth", "ignored pull is logged with its reason")
-PLAYER.stealthed = false
+Approach("logged2", { level = 30 }, 11, { beforePull = function() FireEvent("UNIT_SPELLCAST_SUCCEEDED", "player") end })
+check(PullRadarDB.log[#PullRadarDB.log].res == "action", "ignored pull is logged with its reason")
 Approach("logged3", { level = 30 }, 11, { target = "pet" })
 entry = PullRadarDB.log[#PullRadarDB.log]
 check(entry.res == "target" and entry.how == "pet", "pull on your pet is logged as such")

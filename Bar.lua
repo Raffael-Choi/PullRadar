@@ -1,20 +1,22 @@
--- The bar on the nameplate: soft glow, thin dark frame, shaded fill that shifts from
--- green over yellow to red, a highlight line and a spark at the fill edge.
--- It fades in when you get close, glides between values and pulses when full.
+-- The bar on the nameplate: a fill that shifts from green over yellow to red, with a spark at
+-- its edge. It fades in when you get close, glides between values and glows when full. Its
+-- texture and frame: BarStyle.lua.
 
 local _, ns = ...
-local issecretvalue, Clamp = ns.issecretvalue, ns.Clamp
+local L, issecretvalue, Clamp = ns.L, ns.issecretvalue, ns.Clamp
 
-local BAR_TEXTURE = "Interface\\Buttons\\WHITE8X8"
 local SPARK_TEXTURE = "Interface\\CastingBar\\UI-CastingBar-Spark"
-local COLOR_FAR = { 0.25, 0.85, 0.3 }
-local COLOR_MID = { 1, 0.82, 0.15 }
-local COLOR_NEAR = { 1, 0.18, 0.12 }
+-- empty, half full and full
+local COLORS = { { 0.25, 0.85, 0.3 }, { 1, 0.82, 0.15 }, { 1, 0.18, 0.12 } }
+-- The same for color-blind players: blue, white and orange stay clearly different with every
+-- kind of color blindness (green and red are nearly the same for many).
+local COLORS_COLORBLIND = { { 0.15, 0.5, 1 }, { 0.95, 0.95, 0.9 }, { 1, 0.5, 0 } }
 local FILL_SPEED = 12   -- how quickly the bar glides to a new value
 local FADE_SPEED = 8    -- how quickly the bar fades in and out
 local PULSE_SPEED = 6   -- glow pulse speed when the bar is full
 
 local overlays = {}     -- [nameplate] = bar
+ns.freeBars = {}        -- [bar] = true: bars that are not on a nameplate
 
 -- Warning when a bar fills up (both off by default)
 local WARN_COOLDOWN = 3                                   -- seconds between two warnings
@@ -24,18 +26,29 @@ local lastWarning = -math.huge
 local flashFrame
 local flashLevel = 0
 
-local function ApplyLayout(overlay)
-  local db = ns.db
-  overlay:SetScale(db.scale)
-  overlay:SetSize(db.barWidth, db.barHeight)
-  overlay:ClearAllPoints()
-  overlay:SetPoint("BOTTOM", overlay:GetParent(), "TOP", 0, db.offsetY)
-  overlay.spark:SetSize(math.max(6, db.barHeight * 1.6), db.barHeight * 3.2)
+-- Gives a bar its size and look.
+function ns.SetBarSize(overlay, width, height)
+  overlay.barWidth, overlay.barHeight = width, height
+  overlay:SetSize(width, height)
+  ns.StyleBar(overlay, height)
 end
 
-function ns.ApplyLayoutToAll()
+-- Size, look and place of a bar above its nameplate.
+function ns.ApplyBarLayout(overlay)
+  local db = ns.db
+  overlay:SetScale(db.scale)
+  ns.SetBarSize(overlay, db.barLength, db.barThickness)
+  overlay:ClearAllPoints()
+  overlay:SetPoint("BOTTOM", overlay:GetParent(), "TOP", 0, db.offsetY)
+end
+
+-- After changing how the bars look.
+function ns.ApplyBars()
   for _, overlay in pairs(overlays) do
-    ApplyLayout(overlay)
+    ns.ApplyBarLayout(overlay)
+  end
+  for bar in pairs(ns.freeBars) do
+    ns.StyleBar(bar, bar.barHeight)
   end
 end
 
@@ -43,24 +56,17 @@ local function Mix(a, b, t)
   return a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t
 end
 
--- green -> yellow -> red over the fill
-local function FillColor(value)
-  if value < 0.5 then
-    return Mix(COLOR_FAR, COLOR_MID, value / 0.5)
-  end
-  return Mix(COLOR_MID, COLOR_NEAR, (value - 0.5) / 0.5)
+local function Colors()
+  return ns.db.colorblind and COLORS_COLORBLIND or COLORS
 end
 
--- Slight top-to-bottom shading on the fill; plain color if the client lacks gradients.
-local function ShadeFill(texture, r, g, b)
-  if CreateColor and texture.SetGradient then
-    local ok = pcall(texture.SetGradient, texture, "VERTICAL",
-      CreateColor(r * 0.7, g * 0.7, b * 0.7, 1), CreateColor(r, g, b, 1))
-    if ok then
-      return
-    end
+-- green -> yellow -> red over the fill (0 to 1)
+function ns.FillColor(value)
+  local colors = Colors()
+  if value < 0.5 then
+    return Mix(colors[1], colors[2], value / 0.5)
   end
-  texture:SetVertexColor(r, g, b, 1)
+  return Mix(colors[2], colors[3], (value - 0.5) / 0.5)
 end
 
 -- Colors fill and glow for the current value (only when the color actually changes).
@@ -70,10 +76,19 @@ local function ColorBar(overlay, value)
     return
   end
   overlay.colorKey = key
-  local r, g, b = FillColor(key / 50)
+  local r, g, b = ns.FillColor(key / 50)
   overlay.bar:SetStatusBarColor(r, g, b)
-  ShadeFill(overlay.bar:GetStatusBarTexture(), r, g, b)
-  overlay.glow:SetVertexColor(r, g, b, 1)
+  ns.ColorGlow(overlay, r, g, b)
+end
+
+-- After switching the colors: every bar colors itself again.
+function ns.ApplyColors()
+  for _, overlay in pairs(overlays) do
+    overlay.colorKey = nil
+  end
+  for bar in pairs(ns.freeBars) do
+    bar.colorKey = nil
+  end
 end
 
 -- Alpha of Blizzard's own nameplate frame (it fades when the mob is hidden behind
@@ -91,40 +106,21 @@ local function PlateAlpha(overlay)
   return Clamp(alpha, 0, 1)
 end
 
-local function CreateOverlay(plate)
-  local overlay = CreateFrame("Frame", nil, plate)
+-- A new bar, hidden and without a size or place yet.
+function ns.CreateBar(parent)
+  local overlay = CreateFrame("Frame", nil, parent)
   overlay:SetAlpha(0)
   overlay:Hide()
 
-  local glow = overlay:CreateTexture(nil, "BACKGROUND", nil, -2)
-  glow:SetTexture(BAR_TEXTURE)
-  glow:SetBlendMode("ADD")
-  glow:SetPoint("TOPLEFT", overlay, "TOPLEFT", -3, 3)
-  glow:SetPoint("BOTTOMRIGHT", overlay, "BOTTOMRIGHT", 3, -3)
-  glow:Hide()
-  overlay.glow = glow
-
-  local outline = overlay:CreateTexture(nil, "BACKGROUND", nil, -1)
-  outline:SetColorTexture(0, 0, 0, 0.85)
-  outline:SetPoint("TOPLEFT", overlay, "TOPLEFT", -1, 1)
-  outline:SetPoint("BOTTOMRIGHT", overlay, "BOTTOMRIGHT", 1, -1)
-
   local bar = CreateFrame("StatusBar", nil, overlay)
   bar:SetAllPoints(overlay)
-  bar:SetStatusBarTexture(BAR_TEXTURE)
   bar:SetMinMaxValues(0, 1)
   bar:SetValue(0)
   overlay.bar = bar
 
   local background = bar:CreateTexture(nil, "BACKGROUND")
   background:SetAllPoints(bar)
-  background:SetColorTexture(0.06, 0.06, 0.06, 0.75)
-
-  local shine = bar:CreateTexture(nil, "OVERLAY")
-  shine:SetColorTexture(1, 1, 1, 0.16)
-  shine:SetPoint("TOPLEFT", bar, "TOPLEFT", 0, 0)
-  shine:SetPoint("TOPRIGHT", bar, "TOPRIGHT", 0, 0)
-  shine:SetHeight(1)
+  background:SetColorTexture(0.05, 0.05, 0.05, 0.8)
 
   local spark = bar:CreateTexture(nil, "OVERLAY", nil, 1)
   spark:SetTexture(SPARK_TEXTURE)
@@ -133,6 +129,17 @@ local function CreateOverlay(plate)
   spark:Hide()
   overlay.spark = spark
 
+  ns.AddBarParts(overlay)
+  overlay.fadeAlpha = 0
+  return overlay
+end
+
+-- A bar for above a nameplate, with the yards left next to it.
+function ns.CreatePlateBar(plate)
+  local overlay = ns.CreateBar(plate)
+  local yardsText = overlay.top:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  yardsText:SetPoint("LEFT", overlay, "RIGHT", 6, 0)
+  overlay.yardsText = yardsText
   return overlay
 end
 
@@ -140,20 +147,43 @@ end
 function ns.GetOverlay(plate)
   local overlay = overlays[plate]
   if not overlay then
-    overlay = CreateOverlay(plate)
+    overlay = ns.CreatePlateBar(plate)
     overlays[plate] = overlay
   end
-  ApplyLayout(overlay)
+  ns.ApplyBarLayout(overlay)
   overlay.value, overlay.targetFill, overlay.targetAlpha, overlay.fadeAlpha = nil, nil, nil, 0
   overlay:SetAlpha(0)
   overlay:Hide()
   return overlay
 end
 
+-- The distance at which the bar is full: the learned radius, a bit further while you loot, open
+-- or gather, and shorter while you are stealthed.
+function ns.GetShownRadius(radius, looting, stealthed)
+  local db, model = ns.db, ns.model
+  if looting then
+    radius = radius + model.lootBonus
+  end
+  if stealthed then
+    radius = radius * model.stealthShare
+  end
+  return math.min(radius, db.maxRadius)
+end
+
 -- Empty at "radius + lead", full at the radius.
 function ns.GetFill(distance, radius)
   local lead = ns.db.leadDistance
   return Clamp((radius + lead - distance) / lead, 0, 1)
+end
+
+-- How far it still is until the bar is full, in words.
+function ns.YardsText(yards)
+  return string.format(L.FORMAT_YARDS, math.max(0, math.ceil(yards)))
+end
+
+-- For a bar above a nameplate: shows the yards left, if you want to see them.
+function ns.SetBarYards(overlay, yards)
+  overlay.yardsText:SetText(ns.db.showYards and ns.YardsText(yards) or "")
 end
 
 -- Sets where the bar should go; Animate gets it there smoothly.
@@ -169,7 +199,7 @@ function ns.HideBar(overlay)
   overlay.targetAlpha = 0
 end
 
--- A short red glow at the screen edges.
+-- A short glow at the screen edges in the color of a full bar.
 function ns.Flash()
   if not flashFrame then
     flashFrame = CreateFrame("Frame", nil, UIParent)
@@ -179,11 +209,26 @@ function ns.Flash()
     texture:SetTexture(FLASH_TEXTURE)
     texture:SetAllPoints(flashFrame)
     texture:SetBlendMode("ADD")
-    texture:SetVertexColor(1, 0.25, 0.15, 1)
+    flashFrame.texture = texture
     flashFrame:SetAlpha(0)
   end
+  local r, g, b = ns.FillColor(1)
+  flashFrame.texture:SetVertexColor(r, g, b, 1)
   flashLevel = 1
   flashFrame:Show()
+end
+
+local function PlayWarning()
+  local kit = SOUNDKIT and (SOUNDKIT.UI_RAID_BOSS_WHISPER_WARNING or SOUNDKIT.RAID_WARNING)
+  if kit and PlaySound then
+    pcall(PlaySound, kit, "Master")
+  end
+end
+
+-- The test button in the options: both warnings once, whether they are on or not.
+function ns.TestWarning()
+  PlayWarning()
+  ns.Flash()
 end
 
 -- Called when a bar becomes full: optional sound and screen flash, at most every few seconds.
@@ -197,11 +242,8 @@ function ns.Warn()
     return
   end
   lastWarning = now
-  if db.warnSound and PlaySound then
-    local kit = SOUNDKIT and (SOUNDKIT.UI_RAID_BOSS_WHISPER_WARNING or SOUNDKIT.RAID_WARNING)
-    if kit then
-      pcall(PlaySound, kit, "Master")
-    end
+  if db.warnSound then
+    PlayWarning()
   end
   if db.warnFlash then
     ns.Flash()
@@ -221,53 +263,61 @@ local function AnimateFlash(elapsed)
   end
 end
 
+local function AnimateBar(overlay, fillStep, fadeStep, pulse)
+  local targetAlpha = overlay.targetAlpha
+  if targetAlpha then
+    local alpha = overlay.fadeAlpha + (targetAlpha - overlay.fadeAlpha) * fadeStep
+    if targetAlpha == 0 and alpha < 0.02 then
+      overlay.fadeAlpha = 0
+      overlay.targetAlpha = nil
+      overlay:Hide()
+    else
+      overlay.fadeAlpha = alpha
+      overlay:SetAlpha(alpha * PlateAlpha(overlay))
+      overlay:Show()
+    end
+  end
+
+  if overlay:IsShown() and overlay.targetFill then
+    local value = overlay.value or overlay.targetFill
+    value = value + (overlay.targetFill - value) * fillStep
+    if math.abs(overlay.targetFill - value) < 0.002 then
+      value = overlay.targetFill
+    end
+    overlay.value = value
+    overlay.bar:SetValue(value)
+    ColorBar(overlay, value)
+
+    if value > 0.01 and value < 0.99 then
+      overlay.spark:ClearAllPoints()
+      overlay.spark:SetPoint("CENTER", overlay.bar, "LEFT", value * overlay.barWidth, 0)
+      overlay.spark:Show()
+    else
+      overlay.spark:Hide()
+    end
+
+    if value >= 0.99 then
+      overlay.glow:SetAlpha(0.35 + 0.65 * pulse)
+      overlay.glow:Show()
+    else
+      overlay.glow:Hide()
+    end
+  end
+end
+
 -- Runs every frame: glide the fill, fade in/out, move the spark, pulse the glow when full.
 function ns.Animate(elapsed, bars)
   local fillStep = 1 - math.exp(-elapsed * FILL_SPEED)
   local fadeStep = 1 - math.exp(-elapsed * FADE_SPEED)
   local pulse = 0.5 + 0.5 * math.sin(GetTime() * PULSE_SPEED)
-  local barWidth = ns.db.barWidth
   AnimateFlash(elapsed)
 
   for _, overlay in pairs(bars) do
-    local targetAlpha = overlay.targetAlpha
-    if targetAlpha then
-      local alpha = overlay.fadeAlpha + (targetAlpha - overlay.fadeAlpha) * fadeStep
-      if targetAlpha == 0 and alpha < 0.02 then
-        overlay.fadeAlpha = 0
-        overlay.targetAlpha = nil
-        overlay:Hide()
-      else
-        overlay.fadeAlpha = alpha
-        overlay:SetAlpha(alpha * PlateAlpha(overlay))
-        overlay:Show()
-      end
-    end
-
-    if overlay:IsShown() and overlay.targetFill then
-      local value = overlay.value or overlay.targetFill
-      value = value + (overlay.targetFill - value) * fillStep
-      if math.abs(overlay.targetFill - value) < 0.002 then
-        value = overlay.targetFill
-      end
-      overlay.value = value
-      overlay.bar:SetValue(value)
-      ColorBar(overlay, value)
-
-      if value > 0.01 and value < 0.99 then
-        overlay.spark:ClearAllPoints()
-        overlay.spark:SetPoint("CENTER", overlay.bar, "LEFT", value * barWidth, 0)
-        overlay.spark:Show()
-      else
-        overlay.spark:Hide()
-      end
-
-      if value >= 0.99 then
-        overlay.glow:SetAlpha(0.15 + 0.35 * pulse)
-        overlay.glow:Show()
-      else
-        overlay.glow:Hide()
-      end
+    AnimateBar(overlay, fillStep, fadeStep, pulse)
+  end
+  for bar in pairs(ns.freeBars) do
+    if bar:GetParent():IsVisible() then
+      AnimateBar(bar, fillStep, fadeStep, pulse)
     end
   end
 end

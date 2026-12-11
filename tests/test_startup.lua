@@ -28,9 +28,15 @@ if SCENARIO == "learned" then
 elseif SCENARIO == "custombase" then
   PullRadarDB = { dbVersion = 1, baseRadius = 17 }
 elseif SCENARIO == "brokenpanel" then
-  Settings.CreateSlider = function() error("this client builds sliders differently") end
+  Settings.RegisterVerticalLayoutCategory = function() error("this client's options work differently") end
+  local realCreateFrame = CreateFrame
+  function CreateFrame(kind, ...)
+    if kind == "Slider" then error("this client builds sliders differently") end
+    return realCreateFrame(kind, ...)
+  end
 end
 
+function geterrorhandler() return function(problem) REPORTED = problem end end
 if SCENARIO == "version" then TEST_VERSION = "1.2.0" elseif SCENARIO == "devversion" then TEST_VERSION = "1.2.0-dev" end
 local ns = LoadAddon()
 local shipped = ns.BUILTIN_SAMPLES
@@ -65,6 +71,7 @@ elseif SCENARIO == "brokenpanel" then
   check(fill and math.abs(fill - (14 + 15 - 22.5) / 15) < 0.01, "bars work without an options panel")
   SlashCmdList.PULLRADAR("")
   check(SETTINGS.opened == nil and OUTPUT[#OUTPUT]:find("/pr debug"), "/pr falls back to the command list")
+  check(tostring(REPORTED):find("sliders differently"), "... and the error is reported")
   SlashCmdList.PULLRADAR("lead 20")
   check(PullRadarDB.leadDistance == 20, "commands still work")
 elseif SCENARIO == "version" or SCENARIO == "devversion" then
@@ -103,7 +110,7 @@ elseif SCENARIO == "builtin" then
   check(fill and math.abs(fill - (10 + 15 - 22.5) / 15) < 0.01, "built-in data used, fill was " .. tostring(fill))
   SlashCmdList.PULLRADAR("status")
   local ok = false
-  for _, line in ipairs(OUTPUT) do if line:find("Also using 0 non%-pulls and 10 built%-in pulls") then ok = true end end
+  for _, line in ipairs(OUTPUT) do if line:find("Also using 0 non%-pulls, 0 walk%-bys and 10 built%-in pulls") then ok = true end end
   check(ok, "status mentions the built-in pulls")
 elseif SCENARIO == "shipped" then
   -- the built-in data in Defaults.lua: plausible, and used until you learn your own

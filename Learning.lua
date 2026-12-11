@@ -4,11 +4,12 @@
 --              the distance it had just before
 --   non-pulls  you stand inside the expected radius for a while and nothing happens:
 --              the radius must be smaller than that distance
+--   walk-bys   a mob lets you pass: its radius is smaller than the closest you came
 --   built-in   pulls collected from real play that ship with the addon (Defaults.lua),
 --              so new users start with a good radius
 -- From all of this it fits the radius per level difference.
 -- Pulls while you loot, open or gather are kept apart: they teach the extra distance mobs
--- notice you from then (Loot.lua).
+-- notice you from then (Loot.lua). So are pulls while you are stealthed (Stealth.lua).
 
 local _, ns = ...
 local L = ns.L
@@ -41,17 +42,31 @@ local MIN_NONPULL_DISTANCE = 6
 -- is after you waits this long for you to show up on its threat list. A starting value
 -- (like ACTION_GRACE); the pull log records how long it really took (late) to tune it.
 local CONFIRM_WINDOW = 2
+local MAX_STEALTH_EXCESS = 3   -- noticed this much beyond the normal radius: not because of you
+-- Walk-bys: a mob that lets you pass has a radius below the closest you came. Walls and floors
+-- can fool that (the mob never saw you), so they count little and only in plausible cases.
+local PASS_SLICE = 0.5         -- a distance counts once you kept it for two of these slices (seconds)
+local PASS_ABOVE = 4           -- passing more than this beyond the expected radius says nothing
+local PASS_BELOW = 6           -- this far inside it: rather a wall between you or a passive mob
+local PASS_AGAIN = 600         -- seconds until the same mob counts again
+local PASS_WEIGHT = 0.25       -- a walk-by counts a quarter of a pull, ...
+local PASS_MAX_SHARE = 1 / 3   -- ... and all of them together at most this share of the pulls
+local PASS_MIN_PULLS = 10      -- only used once the line rests on this many pulls
+local PASS_ROUNDS = 5          -- how often the fit is refined with them
+local MIN_SPREAD, MAX_SPREAD = 2, 5  -- plausible spread of real pulls around the line, in yards
 local EXPORT_PREFIX = "PR1:"
 
-local model = { a = ns.DEFAULTS.baseRadius, b = ns.DEFAULTS.perLevel, n = 0, safe = 0, builtin = 0, buckets = {},
-                loot = 0, lootBonus = 0 }
+local model = { a = ns.DEFAULTS.baseRadius, b = ns.DEFAULTS.perLevel, n = 0, safe = 0, passes = 0, builtin = 0,
+                buckets = {}, loot = 0, lootBonus = 0, stealth = 0, stealthShare = 1 }
 ns.model = model
 
 local playerWasInCombat = false
 local playerWasStealthed = false
+local stealthWasSure = false -- the game really told that you were stealthed
 local lastPlayerAction = -math.huge
 local lastNonPull = -math.huge
 local pending -- a pull waiting for a sign that the mob is after you (CheckPendingPull)
+local passedAt = {} -- [GUID] = when this mob's last walk-by was learned
 
 ---------------------------------------------------------------------------
 -- Units and you
@@ -96,10 +111,24 @@ end
 -- true while you are stealthed (rogue, druid, Shadowmeld, ...): mobs notice you much later
 -- then, so nothing you see while stealthed says anything about the normal aggro radius.
 function ns.IsPlayerStealthed()
+  return ns.GetStealth() ~= false
+end
+
+-- true or false, or nil when the game hides it.
+function ns.GetStealth()
   if not IsStealthed then
     return false
   end
-  return Flag(IsStealthed()) ~= false
+  return Flag(IsStealthed())
+end
+
+-- On a flight path mobs never attack, so passing them says nothing.
+local function OnTaxi()
+  return UnitOnTaxi ~= nil and Flag(UnitOnTaxi("player")) ~= false
+end
+
+local function InGroup()
+  return IsInGroup ~= nil and Flag(IsInGroup()) == true
 end
 
 -- Is the mob after you (not after your pet)?
@@ -136,10 +165,18 @@ local function SampleDistance(sample)
   return sample.d or (sample.lo + sample.hi) / 2
 end
 
--- Fits a line "radius = a + b * level difference" to pulls, built-in pulls and non-pulls
--- (weighted). The starting values count like a few extra pulls, so a handful of pulls cannot
--- throw everything off. Per exact level difference it also remembers the span the pulls fell
--- into, for level differences that behave differently.
+-- Of a normally distributed value we only know that it is below z (in standard deviations):
+-- how far below the middle is it on average?
+local function MeanBelow(z)
+  local density = math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
+  local share = 1 / (1 + math.exp(-1.5976 * z - 0.07056 * z * z * z)) -- of all values (close approximation)
+  return density / share
+end
+
+-- Fits a line "radius = a + b * level difference" to pulls, built-in pulls, non-pulls and
+-- walk-bys (weighted). The starting values count like a few extra pulls, so a handful of pulls
+-- cannot throw everything off. Per exact level difference it also remembers the span the pulls
+-- fell into, for level differences that behave differently.
 function ns.FitModel()
   local db = ns.db
   local n, sx, sy, sxx, sxy = 0, 0, 0, 0, 0
@@ -177,6 +214,8 @@ function ns.FitModel()
   for _, sample in ipairs(builtin) do
     AddPull(sample, ns.BUILTIN_WEIGHT or 0.5)
   end
+  local pullWeight = n
+
   local function Solve()
     local ka, kb = PRIOR_WEIGHT_BASE, PRIOR_WEIGHT_SLOPE
     local m11, m12, m22 = n + ka, sx, sxx + kb
@@ -201,11 +240,53 @@ function ns.FitModel()
     Solve()
   end
 
+  -- How far the pulls spread around the line (mobs differ, and so does what you see of them).
+  local function Spread()
+    local sum = 0
+    local function Square(sample, weight)
+      local off = SampleDistance(sample) - (model.a + model.b * sample.ld)
+      sum = sum + weight * off * off
+    end
+    for _, sample in ipairs(db.samples) do
+      if SampleDistance(sample) >= MIN_PULL_DISTANCE then
+        Square(sample, 1)
+      end
+    end
+    for _, sample in ipairs(builtin) do
+      Square(sample, ns.BUILTIN_WEIGHT or 0.5)
+    end
+    return Clamp(math.sqrt(sum / pullWeight), MIN_SPREAD, MAX_SPREAD)
+  end
+
+  -- Walk-bys: pulls only show mobs that noticed you, so on their own they make the radius look
+  -- too big. A mob you passed has its radius somewhere below that distance: it is added where
+  -- the line so far expects it, then the line is fitted again, a few times.
+  local passes = db.passes
+  if #passes > 0 and pullWeight >= PASS_MIN_PULLS then
+    local spread = Spread()
+    local weight = math.min(PASS_WEIGHT, PASS_MAX_SHARE * pullWeight / #passes)
+    local n0, sx0, sy0, sxx0, sxy0 = n, sx, sy, sxx, sxy
+    for _ = 1, PASS_ROUNDS do
+      local a, b = model.a, model.b
+      n, sx, sy, sxx, sxy = n0, sx0, sy0, sxx0, sxy0
+      for _, pass in ipairs(passes) do
+        local expected = a + b * pass.ld
+        local z = (pass.d - expected) / spread
+        if z > -2 then
+          Add(pass.ld, math.max(expected - spread * MeanBelow(z), MIN_PULL_DISTANCE), weight)
+        end
+      end
+      Solve()
+    end
+  end
+
   model.n = used -- (what the status shows and what the outlier check counts)
   model.safe = #db.safe
+  model.passes = #passes
   model.builtin = #builtin
   model.buckets = buckets
   ns.FitLootBonus()
+  ns.FitStealth()
 end
 
 function ns.PredictRadius(levelDiff)
@@ -223,7 +304,10 @@ end
 function ns.ForgetLearned()
   wipe(ns.db.samples)
   wipe(ns.db.safe)
+  wipe(ns.db.passes)
+  wipe(passedAt)
   wipe(ns.db.loot)
+  wipe(ns.db.stealth)
   ns.FitModel()
 end
 
@@ -256,16 +340,20 @@ end
 function ns.RememberPlayerState()
   playerWasInCombat = Flag(UnitAffectingCombat("player"))
   playerWasStealthed = ns.IsPlayerStealthed()
+  stealthWasSure = ns.GetStealth() == true
 end
 
 -- Logs a pull, then learns from it or tells (in the debug window) why not.
 -- pull: the mob's state and what was measured just before (taken at the pull, so a waiting
 -- pull is not changed by later measurements), when it happened and how it was recognized.
--- Pulls while you already fight (adds, chain pulls) are not logged: they say nothing about the
--- radius but are most of all pulls, and would push the telling entries out of the log.
+-- Pulls while you already fight (adds, chain pulls) and pulls of others in your group are not
+-- logged: they say nothing about the radius but are most of all pulls (in a dungeon nearly
+-- all), and would push the telling entries out of the log.
 local function Finish(pull, now, reason, message)
-  if reason ~= "combat" then
-    ns.LogPull(pull.entry, reason or (pull.looting and "loot" or "learned"), {
+  local ofOthers = reason and pull.inGroup and pull.how ~= "target" and pull.how ~= "threat" and pull.how ~= "pet"
+  if reason ~= "combat" and not ofOthers then
+    local result = pull.stealthed and "stealth" or pull.looting and "loot" or "learned"
+    ns.LogPull(pull.entry, reason or result, {
       grp = pull.grp,
       how = pull.how,
       loot = pull.looting,
@@ -280,6 +368,15 @@ local function Finish(pull, now, reason, message)
 
   local ld, d = pull.ld, pull.d
   local sample = { ld = ld, d = Round(d), lo = Round(pull.lo), hi = Round(pull.hi) }
+  if pull.stealthed then
+    Store(ns.db.stealth, sample)
+    ns.FitModel()
+    ns.DebugEvent(string.format(L.DEBUG_LEARNED_STEALTH, ld, ns.Num(d), ns.StealthPercent()))
+    if ns.db.learnMessages then
+      ns.Print(string.format(L.LEARNED_STEALTH, ld, ns.Num(d), ns.StealthPercent(), model.stealth))
+    end
+    return
+  end
   if pull.looting then
     Store(ns.db.loot, sample)
     ns.FitModel()
@@ -300,13 +397,14 @@ end
 
 -- Checks whether a real proximity pull happened during this measurement and learns from it.
 -- Only learns when
---   * you were not in combat and not stealthed before,
+--   * you were not in combat before,
 --   * you did not attack or cast in the last seconds,
 --   * the mob was measured just before and is after you.
 -- If several mobs enter combat at once, only the closest counts;
 -- the others came along through group aggro.
 -- A pull while you loot, open or gather is stored apart (looting pulls). You cannot move then,
 -- so instead of "you closed in" it only needs a mob that was awake (not just spawned or reset).
+-- A pull while you are stealthed is stored apart too (mobs notice you much later then).
 -- If nothing yet shows that the mob is after you (inside instances its target is hidden), the
 -- pull waits a moment for you to show up on its threat list (CheckPendingPull).
 function ns.LearnFromPulls(pulls, now)
@@ -324,13 +422,15 @@ function ns.LearnFromPulls(pulls, now)
     end
   end
   local kind = PullTargetKind((best or pulls[1]).unit)
-  local looting = ns.IsLooting(now)
+  local stealthed = playerWasStealthed
+  local looting = not stealthed and ns.IsLooting(now) -- (picking pockets opens the loot window too)
+  local inGroup = InGroup()
 
   local reason, message
   if playerWasInCombat ~= false then
     reason, message = "combat", L.DEBUG_IGNORED_COMBAT
-  elseif playerWasStealthed then
-    reason, message = "stealth", L.DEBUG_IGNORED_STEALTH
+  elseif stealthed and not stealthWasSure then
+    reason, message = "unsure", L.DEBUG_IGNORED_STEALTH
   elseif not looting and now - lastPlayerAction < ACTION_GRACE then
     -- (opening and gathering are casts too; while looting that cast is expected)
     reason, message = "action", string.format(L.DEBUG_IGNORED_ACTION, now - lastPlayerAction)
@@ -343,17 +443,26 @@ function ns.LearnFromPulls(pulls, now)
   elseif looting and JustAwake(best, now) then
     reason, message = "spawn", L.DEBUG_IGNORED_SPAWN
   elseif not looting and (not best.approachedAt or now - best.approachedAt > APPROACH_WINDOW) then
-    -- nobody closed in: the mob just woke up (fresh spawn, reset), it did not notice you coming
-    reason, message = "spawn", L.DEBUG_IGNORED_SPAWN
-  elseif best.estimate < MIN_PULL_DISTANCE or (best.speed and best.speed > MAX_PULL_MOB_SPEED) then
+    if inGroup and kind ~= "target" and kind ~= "threat" then
+      reason, message = "target", L.DEBUG_IGNORED_TARGET -- someone in your group pulled it
+    else
+      -- nobody closed in: the mob just woke up (fresh spawn, reset), it did not notice you coming
+      reason, message = "spawn", L.DEBUG_IGNORED_SPAWN
+    end
+  elseif (not stealthed and best.estimate < MIN_PULL_DISTANCE) or (best.speed and best.speed > MAX_PULL_MOB_SPEED) then
     reason, message = "odd", L.DEBUG_IGNORED_ODD
   elseif kind == "pet" then
     reason, message = "target", L.DEBUG_IGNORED_TARGET
+  elseif stealthed then
+    if best.estimate > ns.PredictRadius(best.levelDiff) + MAX_STEALTH_EXCESS then
+      reason, message = "outlier", string.format(L.DEBUG_IGNORED_OUTLIER, ns.Num(best.estimate))
+    end
   elseif model.n >= OUTLIER_MIN_SAMPLES and math.abs(best.estimate - ns.PredictRadius(best.levelDiff)) > MAX_OUTLIER then
     reason, message = "outlier", string.format(L.DEBUG_IGNORED_OUTLIER, ns.Num(best.estimate))
   end
 
-  local pull = { state = best or pulls[1], at = now, grp = #pulls, how = kind, looting = looting or nil }
+  local pull = { state = best or pulls[1], at = now, grp = #pulls, how = kind, looting = looting or nil,
+                 stealthed = stealthed and stealthWasSure or nil, inGroup = inGroup }
   pull.entry = ns.PullEntry(pull.state, now)
   if Flag(UnitAffectingCombat("player")) == true then
     pull.fightAt = now
@@ -427,7 +536,7 @@ function ns.CheckNonPull(state, now, radius)
   -- that is not looting, and a mob that is awake: not just spawned or reset (those ignore you
   -- for a few seconds)
   if not state.hi or not state.highest or not state.exactLevel or state.nonPullRecorded
-      or playerWasInCombat ~= false or playerWasStealthed or JustAwake(state, now)
+      or playerWasInCombat ~= false or playerWasStealthed or OnTaxi() or JustAwake(state, now)
       or ns.IsLooting(now) or state.highest < MIN_NONPULL_DISTANCE then
     state.insideSince = nil
     return
@@ -447,6 +556,58 @@ function ns.CheckNonPull(state, now, radius)
   ns.FitModel()
   ns.DebugEvent(string.format(L.DEBUG_LEARNED_NONPULL, state.levelDiff, ns.Num(state.highest),
     ns.Num(ns.PredictRadius(state.levelDiff))))
+end
+
+---------------------------------------------------------------------------
+-- Learning from walk-bys
+---------------------------------------------------------------------------
+
+-- Called for every measured mob: remembers the closest you have been to it without being
+-- noticed (state.passed). Mobs do not look all the time, so a distance only counts once you
+-- kept it for a moment: it is the larger one of two time slices in a row.
+function ns.CheckPass(state, now)
+  local gap = state.passTime and now - state.passTime > NONPULL_MAX_GAP
+  state.passTime = now
+  -- needs a fine distance (no 5-yard steps), and you visible and calm like for a non-pull
+  if gap or not state.particles or not state.hi or not state.exactLevel or playerWasInCombat ~= false
+      or playerWasStealthed or OnTaxi() or JustAwake(state, now) or ns.IsLooting(now) then
+    state.sliceStart, state.sliceBefore = nil, nil
+    return
+  end
+  if not state.sliceStart then
+    state.sliceStart, state.sliceMax = now, state.highest
+    return
+  end
+  state.sliceMax = math.max(state.sliceMax, state.highest)
+  if now - state.sliceStart < PASS_SLICE then
+    return
+  end
+  if state.sliceBefore then
+    local kept = math.max(state.sliceBefore, state.sliceMax)
+    state.passed = math.min(state.passed or kept, kept)
+  end
+  state.sliceBefore, state.sliceStart, state.sliceMax = state.sliceMax, now, state.highest
+end
+
+-- The mob's nameplate is gone: learn from the walk-by, if there was a telling one. (A mob that
+-- enters combat is no walk-by: Main.lua clears state.passed then.)
+function ns.FinishPass(state, now)
+  local d = state.passed
+  if not d or state.nonPullRecorded or d < MIN_NONPULL_DISTANCE then
+    return
+  end
+  local expected = ns.PredictRadius(state.levelDiff)
+  if d > expected + PASS_ABOVE or d < expected - PASS_BELOW then
+    return
+  end
+  if state.guid then
+    if passedAt[state.guid] and now - passedAt[state.guid] < PASS_AGAIN then
+      return
+    end
+    passedAt[state.guid] = now
+  end
+  Store(ns.db.passes, { ld = state.levelDiff, d = Round(d) })
+  ns.FitModel()
 end
 
 ---------------------------------------------------------------------------

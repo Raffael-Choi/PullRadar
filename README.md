@@ -19,11 +19,11 @@
 
 - **One glance, no numbers.** A bar above enemy nameplates fills as you get closer
   to the aggro radius and shifts from green over yellow to red. When it is full and
-  pulsing, you are inside the radius.
+  pulsing, you are inside the radius. Colors for color-blind players are included.
 - **Learns the real radius.** Forever's aggro radius differs from Classic and no game
-  file tells it. PullRadar learns it from real pulls and from mobs that stay calm while
-  you stand close, per level difference, and gets more accurate the more you play.
-  Nothing is learned while you are stealthed.
+  file tells it. PullRadar learns it from real pulls and from mobs that let you stand
+  close or pass by, per level difference, and gets more accurate the more you play.
+  Looting and stealth are learned on their own.
 - **About one yard precise.** The game only reports distance in 5-yard steps.
   PullRadar combines those steps with your own position to estimate the distance to
   about a yard, and follows patrolling mobs too. In instances, where your position is
@@ -31,13 +31,17 @@
 - **Stays out of the way.** Bars only fade in when you get close, and disappear for
   mobs that are already fighting, neutral mobs, players and pets. Optionally only for
   your target and mouseover.
-- **Optional warning.** A sound and/or a short red screen flash when a bar fills up.
+- **Your look.** Choose texture, border and size of the bars; textures of your other addons
+  (such as Details) are in the list too.
+- **Extra bar (optional).** A larger bar at a fixed place for the most dangerous mob, so
+  you do not have to search the nameplates.
+- **Optional warning.** A sound and/or a short screen flash when a bar fills up.
 - **Line-of-sight fade (optional).** Fades bars of mobs hidden behind walls or hills.
 - **Share what was learned.** Export and import as one line of text.
 - **Minimap button.** Left-click opens the options, right-click shows or hides the bars,
   drag it to move it. Works with minimap button collectors.
-- **Options panel** in *Esc > Options > AddOns > PullRadar*, and a debug window for bug
-  reports.
+- **Options window** (`/pr`) with an overview of what was learned and live previews, and a
+  debug window for bug reports.
 
 ## Install
 
@@ -65,6 +69,9 @@ learned something (you can turn that off).
 | `/pr minimap` | Show or hide the minimap button |
 | `/pr focus` | Only show bars for your target and mouseover (off by default) |
 | `/pr sound` · `/pr flash` | Warning sound / screen flash when a bar fills (off by default) |
+| `/pr colors` | Colors for color-blind players (off by default) |
+| `/pr hud` | Extra bar at a fixed place for the most dangerous mob (off by default) |
+| `/pr move` | Move the extra bar |
 | `/pr lead <yards>` | Start filling this many yards before the radius (default 15) |
 | `/pr size <number>` | Bar size, e.g. `1.5` |
 | `/pr height <number>` | Move the bar up or down |
@@ -100,16 +107,20 @@ middle of the step is used.
 **Aggro radius.** When a mob attacks you without you attacking or casting first,
 PullRadar stores how far away it was and its level difference. When you stand well
 inside the expected radius for a few seconds and the mob stays calm, the radius must be
-smaller; that counts half, because a mob behind a wall can fool it. From all of this it
-fits the radius per level difference (a line, plus extra care for level differences that
-behave differently). Pulls after your own attacks, while stealthed, pulls of your pet,
-group aggro and obvious outliers are ignored. Pulls collected from real play ship with
-the addon (`Defaults.lua`), so you start with a good radius; your own play takes over
-quickly.
+smaller; that counts half, because a mob behind a wall can fool it. A mob that lets you
+pass shows the same, and counts a quarter. From all of this it fits the radius per level
+difference (a line, plus extra care for level differences that behave differently). Pulls
+after your own attacks, pulls of your pet, group aggro and obvious outliers are ignored.
+Pulls collected from real play ship with the addon (`Defaults.lua`), so you start with a
+good radius; your own play takes over quickly.
 
 Inside instances the game hides whom a mob targets. There a pull waits up to two seconds
 for you to show up on the mob's threat list. If you attack or cast first (which puts you
 on that list anyway), or nothing shows up, it is not learned.
+
+**Stealth.** Mobs notice you much later while you are stealthed, and nothing tells how much.
+PullRadar keeps pulls that happen then apart from normal pulls. From four of them on, the
+bars use the share of the normal radius they show while you are stealthed.
 
 **Looting, opening and gathering.** Players report that mobs notice you from further
 away while you loot a corpse, open a chest or gather a node; there is no official number.
@@ -125,7 +136,8 @@ your camera. That is an approximation, not the mob's view.
 
 - Mobs with very large hitboxes fall back to the 5-yard steps; patrols are followed,
   but less precisely than standing mobs.
-- While you are stealthed the bar shows the normal radius (mobs notice you later then).
+- Until a few stealth pulls are learned, the bar shows the normal radius while you are
+  stealthed (mobs notice you later then).
 - Special mobs with a bigger radius and missing line of sight are not part of the
   estimate.
 - In instances your position is not available. Timing the 5-yard marks works best when
