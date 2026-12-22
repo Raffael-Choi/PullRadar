@@ -13,6 +13,7 @@ local COLORS = { { 0.25, 0.85, 0.3 }, { 1, 0.82, 0.15 }, { 1, 0.18, 0.12 } }
 local COLORS_COLORBLIND = { { 0.15, 0.5, 1 }, { 0.95, 0.95, 0.9 }, { 1, 0.5, 0 } }
 local FILL_SPEED = 12   -- how quickly the bar glides to a new value
 local FADE_SPEED = 8    -- how quickly the bar fades in and out
+local EMPTY_ALPHA = 0.48 -- faint frame next to a distant pack count
 local PULSE_SPEED = 6   -- glow pulse speed when the bar is full
 
 local overlays = {}     -- [nameplate] = bar
@@ -37,6 +38,7 @@ end
 function ns.ApplyBarLayout(overlay)
   local db = ns.db
   overlay:SetScale(db.scale)
+  overlay.friends:SetScale(db.scale)
   ns.SetBarSize(overlay, db.barLength, db.barThickness)
   overlay:ClearAllPoints()
   overlay:SetPoint("BOTTOM", overlay:GetParent(), "TOP", 0, db.offsetY)
@@ -134,13 +136,45 @@ function ns.CreateBar(parent)
   return overlay
 end
 
--- A bar for above a nameplate, with the yards left next to it.
+-- Outlined text is readable on any color.
+function ns.SetOutline(text)
+  local font, size = text:GetFont()
+  if font then
+    text:SetFont(font, size, "OUTLINE")
+  end
+end
+
+-- A bar for above a nameplate, with the yards left and the mobs that come along next to it.
 function ns.CreatePlateBar(plate)
   local overlay = ns.CreateBar(plate)
   local yardsText = overlay.top:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   yardsText:SetPoint("LEFT", overlay, "RIGHT", 6, 0)
   overlay.yardsText = yardsText
+
+  -- on the nameplate itself: your target shows it even while its bar is still hidden
+  local friends = CreateFrame("Frame", nil, plate)
+  friends:SetSize(1, 1)
+  friends:SetPoint("RIGHT", overlay, "LEFT", -6, 0)
+  friends.text = friends:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  friends.text:SetPoint("RIGHT", friends, "RIGHT", 0, 0)
+  ns.SetOutline(friends.text)
+  friends:Hide()
+  overlay.friends = friends
   return overlay
+end
+
+-- Inline so the link follows the count, including with larger UI scales.
+ns.CHAIN_ICON = "|TInterface\\AddOns\\PullRadar\\Media\\Chain:16:16|t"
+
+function ns.SetBarFriends(overlay, count, static)
+  overlay.hasCount = count > 0
+  if count > 0 then
+    overlay.friends.text:SetText((static and ns.CHAIN_ICON or "") .. "+" .. count)
+    overlay.friends:SetAlpha(PlateAlpha(overlay))
+    overlay.friends:Show()
+  else
+    overlay.friends:Hide()
+  end
 end
 
 -- The bar for a nameplate, ready for a new mob.
@@ -152,8 +186,10 @@ function ns.GetOverlay(plate)
   end
   ns.ApplyBarLayout(overlay)
   overlay.value, overlay.targetFill, overlay.targetAlpha, overlay.fadeAlpha = nil, nil, nil, 0
+  overlay.empty = false
   overlay:SetAlpha(0)
   overlay:Hide()
+  ns.SetBarFriends(overlay, 0)
   return overlay
 end
 
@@ -172,8 +208,9 @@ end
 
 -- Empty at "radius + lead", full at the radius.
 function ns.GetFill(distance, radius)
+  if distance <= radius then return 1 end
   local lead = ns.db.leadDistance
-  return Clamp((radius + lead - distance) / lead, 0, 1)
+  return Clamp(1 - (distance - radius) / lead, 0, 1)
 end
 
 -- How far it still is until the bar is full, in words.
@@ -189,14 +226,17 @@ end
 -- Sets where the bar should go; Animate gets it there smoothly.
 function ns.SetBarTarget(overlay, fill)
   overlay.targetFill = fill
-  if overlay.value == nil then
+  overlay.empty = fill == 0
+  if not overlay.value or fill >= 1 or overlay.value >= 1 then
     overlay.value = fill
   end
   overlay.targetAlpha = fill > 0 and 1 or 0
 end
 
 function ns.HideBar(overlay)
+  overlay.empty = false
   overlay.targetAlpha = 0
+  overlay.glow:Hide()
 end
 
 -- A short glow at the screen edges in the color of a full bar.
@@ -265,6 +305,10 @@ end
 
 local function AnimateBar(overlay, fillStep, fadeStep, pulse)
   local targetAlpha = overlay.targetAlpha
+  if overlay.empty and overlay.hasCount then
+    targetAlpha = EMPTY_ALPHA
+    overlay.value = 0
+  end
   if targetAlpha then
     local alpha = overlay.fadeAlpha + (targetAlpha - overlay.fadeAlpha) * fadeStep
     if targetAlpha == 0 and alpha < 0.02 then
@@ -281,14 +325,14 @@ local function AnimateBar(overlay, fillStep, fadeStep, pulse)
   if overlay:IsShown() and overlay.targetFill then
     local value = overlay.value or overlay.targetFill
     value = value + (overlay.targetFill - value) * fillStep
-    if math.abs(overlay.targetFill - value) < 0.002 then
+    if overlay.targetFill < 1 and math.abs(overlay.targetFill - value) < 0.002 then
       value = overlay.targetFill
     end
     overlay.value = value
     overlay.bar:SetValue(value)
     ColorBar(overlay, value)
 
-    if value > 0.01 and value < 0.99 then
+    if value > 0.01 and value < 1 then
       overlay.spark:ClearAllPoints()
       overlay.spark:SetPoint("CENTER", overlay.bar, "LEFT", value * overlay.barWidth, 0)
       overlay.spark:Show()
@@ -296,7 +340,7 @@ local function AnimateBar(overlay, fillStep, fadeStep, pulse)
       overlay.spark:Hide()
     end
 
-    if value >= 0.99 then
+    if overlay.targetAlpha == 1 and overlay.targetFill >= 1 then
       overlay.glow:SetAlpha(0.35 + 0.65 * pulse)
       overlay.glow:Show()
     else

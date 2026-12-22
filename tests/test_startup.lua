@@ -58,8 +58,8 @@ local o = UNITS.nameplate1.plate.child
 local fill = o.targetAlpha == 1 and o.targetFill or nil
 
 if SCENARIO == "learned" then
-  -- radius at equal level is pushed into the learned span 5-10 yd -> fill between 0.5 and 0.83
-  check(fill and fill >= 0.49 and fill <= 0.84, "learned radius used, fill was " .. tostring(fill))
+  -- Fit the shared slope rather than forcing each level into a separate bucket.
+  check(fill and math.abs(fill - ns.GetFill(12.5, ns.PredictRadius(0))) < 0.001 and ns.PredictRadius(0) < 12, "learned radius used, fill was " .. tostring(fill))
   SlashCmdList.PULLRADAR("status")
   local ok = false
   for _, line in ipairs(OUTPUT) do if line:find("Learned from 3 pulls") then ok = true end end
@@ -106,8 +106,8 @@ elseif SCENARIO == "version" or SCENARIO == "devversion" then
     check(notices() == 1, "the notice comes only once")
   end
 elseif SCENARIO == "builtin" then
-  -- line pulled from 14 towards 9 yd, then held inside the built-in span 5-10 yd -> 10 yd
-  check(fill and math.abs(fill - (10 + 15 - 22.5) / 15) < 0.01, "built-in data used, fill was " .. tostring(fill))
+  -- 10 half-weight observations at 9 and the two-pull prior at 14.
+  check(fill and math.abs(fill - ((5*9 + 2*14)/7 + 15 - 22.5) / 15) < 0.01, "built-in data used, fill was " .. tostring(fill))
   SlashCmdList.PULLRADAR("status")
   local ok = false
   for _, line in ipairs(OUTPUT) do if line:find("Also using 0 non%-pulls, 0 walk%-bys and 10 built%-in pulls") then ok = true end end

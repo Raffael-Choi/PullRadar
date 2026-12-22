@@ -229,7 +229,7 @@ function UnitIsUnit(a, b)
 end
 function UnitThreatSituation(player, unit)
   local u = UNITS[unit]
-  if u and u.threatOnPlayer then return 1 end
+  if u and u.threatOnPlayer then return u.threatRank or 3 end
   return nil
 end
 
@@ -354,9 +354,23 @@ GROUP_MEMBERS = {}
 function UnitExists(unit)
   return unit == "player" or UNITS[unit] ~= nil or NAMED_UNITS[unit] ~= nil or GROUP_MEMBERS[unit] == true
 end
+function IsInInstance() return PLAYER.instanceType ~= nil, PLAYER.instanceType or "none" end
+function GetNormalizedRealmName() return "HomeRealm" end
 function UnitOnTaxi() return PLAYER.taxi == true end
 function UnitGUID(unit) local u = UNITS[unit]; return u and u.guid end
-function UnitCreatureType(unit) return "Humanoid" end
+function UnitOwnerGUID(unit) local u = UNITS[unit]; return u and u.ownerGUID end
+function UnitIsOwnerOrControllerOfUnit(owner, unit)
+  local u = UNITS[unit]
+  if u and u.controller == SECRET then return SECRET end
+  return u and u.controller == owner
+end
+-- data.type: number of the creature type (7, humanoid, unless told otherwise; false: hidden)
+function UnitCreatureType(unit)
+  local u = UNITS[unit]
+  if u and u.type == false then return nil end
+  return "Humanoid", u and u.type or 7
+end
+function UnitCreatureFamily(unit) local u = UNITS[unit]; return u and u.family end
 function UnitClassification(unit) local u = UNITS[unit]; return u and u.cls or "normal" end
 
 -- Network latency (bandwidth in, out, home latency, world latency)

@@ -27,6 +27,7 @@ local function Parse(text)
   if not a then
     return nil
   end
+  if #a > 6 or #b > 6 or #c > 6 then return end
   return { tonumber(a), tonumber(b), tonumber(c) }
 end
 
@@ -72,20 +73,32 @@ function ns.AnnounceVersion()
   end
 end
 
+local function SenderKey(sender)
+  local name, realm = sender:match("^([^%-]+)%-?(.*)$")
+  if not name or #sender > 128 then return end
+  if realm == "" then realm = GetNormalizedRealmName and ns.Plain(GetNormalizedRealmName()) or "" end
+  return name:lower() .. "-" .. realm:lower():gsub("[%s%-]", "")
+end
+
 local function IsMe(sender)
   local me = ns.Plain(UnitName("player"))
   return me ~= nil and (sender == me or sender:match("^([^%-]+)") == me)
 end
 
 function ns.OnAddonMessage(prefix, text, channel, sender)
-  if prefix ~= PREFIX or not CHANNELS[channel] or type(text) ~= "string" or type(sender) ~= "string"
+  if ns.issecretvalue(prefix) or ns.issecretvalue(channel) or ns.issecretvalue(text) or ns.issecretvalue(sender)
+      or prefix ~= PREFIX or not CHANNELS[channel] or type(text) ~= "string" or type(sender) ~= "string"
       or IsMe(sender) then
     return
   end
-  Send(channel) -- answer, so whoever just joined learns our version too
+  if not own or #text > 30 then return end
   local version = text:match("^V:(.+)$")
   local theirs = Parse(version)
-  if notified or not own or not theirs or not Newer(theirs, own) or theirs[1] - own[1] > MAX_MAJOR_JUMP then
+  sender = SenderKey(sender)
+  if not sender or not theirs then return end
+  Send(channel)
+  version = table.concat(theirs, ".")
+  if notified or not Newer(theirs, own) or theirs[1] - own[1] > MAX_MAJOR_JUMP then
     return
   end
   local entry = reporters[version]

@@ -8,7 +8,7 @@ local frame, text
 
 local function Create()
   frame = CreateFrame("Frame", "PullRadarDebugFrame", UIParent, "BackdropTemplate")
-  frame:SetSize(360, 310)
+  frame:SetSize(360, 340)
   frame:SetPoint("TOP", UIParent, "TOP", 0, -140)
   frame:SetFrameStrata("HIGH")
   frame:SetClampedToScreen(true)
@@ -79,6 +79,31 @@ function ns.UpdateDebug(target, player)
       s.speed and ns.Num(s.speed) or "?", s.restarts or 0)
     lines[#lines + 1] = string.format(L.DEBUG_RADIUS, ns.Num(target.radius), ns.Num(target.shownRadius),
       math.floor(target.fill * 100 + 0.5))
+    local friends = {}
+    local patrol, dungeon = 0, 0
+    for _, friend in ipairs(s.friends or {}) do
+      if friend.dungeon then
+        dungeon = dungeon + 1
+      elseif friend.patrol then
+        patrol = patrol + 1
+      elseif friend.bound then
+        friends[#friends + 1] = friend.name and (friend.name .. " (" .. L.DEBUG_BOUND .. ")") or L.DEBUG_BOUND
+      else
+        friends[#friends + 1] = friend.d and (friend.name .. " " .. ns.Num(friend.d)) or friend.name
+      end
+    end
+    if patrol > 0 then table.insert(friends, 1, string.format(L.DEBUG_PATROL, patrol)) end
+    if ns.data == ns.db.dungeon then
+      if dungeon > 0 then
+        local source = s.dPack and s.dPack.source
+        local label = source == "static" and string.format(L.PACK_STATIC,s.dPack.confidence)
+          or source == "history" and L.PACK_HISTORY or source == "motion" and L.PACK_MOTION or L.PACK_CLUSTER
+        table.insert(friends, 1, label .. " +" .. dungeon)
+      end
+      lines[#lines+1] = L.OPT_LINKS .. "  " .. (friends[1] and table.concat(friends,", ") or "-")
+    else
+      lines[#lines + 1] = string.format(L.DEBUG_LINKS, ns.Num(model.linkRadius), friends[1] and table.concat(friends, ", ") or "-")
+    end
   end
 
   lines[#lines + 1] = " "

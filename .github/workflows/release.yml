@@ -10,10 +10,10 @@ name: Package and release
 on:
   push:
     tags:
-      - "**"
+      - "v[0-9]+.[0-9]+.[0-9]+"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   tests:
@@ -29,14 +29,13 @@ jobs:
         run: pip install -r tests/requirements.txt
 
       - name: Run tests
-        run: python tests/run.py
+        run: python tests/run.py --seeds
 
   release:
     needs: tests
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
-    env:
-      CF_API_KEY: ${{ secrets.CF_API_KEY }}
-      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Clone project
         uses: actions/checkout@v7
@@ -45,3 +44,6 @@ jobs:
 
       - name: Package and release
         uses: BigWigsMods/packager@v2
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}

@@ -95,17 +95,18 @@ function ns.GetDistanceRange(unit)
   if #checkers == 0 then
     return nil
   end
-  local lower = 0
+  local lower, answered = 0, false
   for i = 1, #checkers do
     local checker = checkers[i]
     local inRange = C_Item.IsItemInRange(checker.item, unit)
     if issecretvalue(inRange) then
       return nil
     end
-    if inRange then
+    if inRange == true then
       return lower, checker.range
+    elseif inRange == false then
+      lower, answered = checker.range, true
     end
-    lower = checker.range
   end
-  return lower, nil
+  return answered and lower or nil, nil
 end

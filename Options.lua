@@ -87,7 +87,7 @@ function ns.StatusLines()
     ns.GetLosState() and L[ns.GetLosState() == "on" and "ON" or "OFF"] or L.NOT_AVAILABLE,
     db.learnMessages and L.ON or L.OFF)
   if model.n == 0 then
-    lines[2] = string.format(L.NOTHING_LEARNED, ns.Num(db.baseRadius))
+    lines[2] = string.format(L.NOTHING_LEARNED, ns.Num(ns.PredictRadius(0)))
   else
     lines[2] = string.format(L.LEARNED_FROM, model.n, ns.Num(ns.PredictRadius(0)), ns.Num(model.b))
   end
@@ -100,6 +100,10 @@ function ns.StatusLines()
   if model.stealth > 0 then
     lines[#lines + 1] = string.format(L.STEALTH_STATUS, ns.StealthPercent(), model.stealth, ns.STEALTH_MIN_SAMPLES)
   end
+  if ns.data == db and #ns.db.links > 0 then
+    lines[#lines + 1] = string.format(L.LINK_STATUS, ns.Num(model.linkRadius), #ns.db.links)
+  end
+  if ns.data ~= db then table.insert(lines, 1, L.DUNGEON_PROFILE) end
   return lines
 end
 
@@ -197,11 +201,11 @@ local CHAT_IMPORT_LIMIT = 240
 
 -- Commands that just turn a setting on or off
 local TOGGLES = { focus = "focusOnly", sound = "warnSound", flash = "warnFlash", colors = "colorblind",
-                  hud = "hud" }
+                  hud = "hud", chain = "showLinks" }
 
 local function ReadNumber(arg, minValue, maxValue)
   local number = tonumber((arg:gsub(",", ".")))
-  if not number or number < minValue or number > maxValue then
+  if not ns.Number(number, minValue, maxValue) then
     return nil
   end
   return number

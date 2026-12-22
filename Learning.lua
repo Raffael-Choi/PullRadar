@@ -15,13 +15,11 @@ local _, ns = ...
 local L = ns.L
 local issecretvalue, Plain, Flag, Clamp = ns.issecretvalue, ns.Plain, ns.Flag, ns.Clamp
 
-local MAX_SAMPLES = 200        -- at most this many pulls (and non-pulls) are stored
+local MAX_SAMPLES = ns.MAX_SAMPLES
 local PRIOR_WEIGHT_BASE = 2    -- the starting value counts like 2 pulls
 local PRIOR_WEIGHT_SLOPE = 20  -- the starting slope counts like 2 pulls about 3 levels apart
-local BUCKET_MIN_SAMPLES = 2   -- from this many pulls at one exact level difference, those count extra
 local ACTION_GRACE = 2         -- nothing is learned for this many seconds after you attack or cast
 local MAX_MEASURE_AGE = 0.35   -- the last measurement before a pull may be at most this old
-local MAX_OUTLIER = 15         -- pulls this many yards off the expectation are ignored
 local OUTLIER_MIN_SAMPLES = 5  -- outliers are only ignored once this many pulls are known
 local NONPULL_WEIGHT = 0.5     -- a non-pull counts half as much as a pull (line of sight can fool it)
 local NONPULL_MARGIN = 1       -- only when you are at least this far inside the expected radius
@@ -39,7 +37,7 @@ local MIN_PULL_DISTANCE = 3
 local MAX_PULL_MOB_SPEED = 4
 local MIN_NONPULL_DISTANCE = 6
 -- Inside instances the game hides whom a mob targets. A pull without any sign that the mob
--- is after you waits this long for you to show up on its threat list. A starting value
+-- is after you waits this long for you to start tanking it. A starting value
 -- (like ACTION_GRACE); the pull log records how long it really took (late) to tune it.
 local CONFIRM_WINDOW = 2
 local MAX_STEALTH_EXCESS = 3   -- noticed this much beyond the normal radius: not because of you
@@ -54,10 +52,9 @@ local PASS_MAX_SHARE = 1 / 3   -- ... and all of them together at most this shar
 local PASS_MIN_PULLS = 10      -- only used once the line rests on this many pulls
 local PASS_ROUNDS = 5          -- how often the fit is refined with them
 local MIN_SPREAD, MAX_SPREAD = 2, 5  -- plausible spread of real pulls around the line, in yards
-local EXPORT_PREFIX = "PR1:"
 
 local model = { a = ns.DEFAULTS.baseRadius, b = ns.DEFAULTS.perLevel, n = 0, safe = 0, passes = 0, builtin = 0,
-                buckets = {}, loot = 0, lootBonus = 0, stealth = 0, stealthShare = 1 }
+                classes = {}, spread = 3, loot = 0, lootBonus = 0, stealth = 0, stealthShare = 1, linkRadius = 10 }
 ns.model = model
 
 local playerWasInCombat = false
@@ -86,9 +83,9 @@ function ns.GetLevelDiff(unit)
   return mobLevel - playerLevel, true
 end
 
--- Red NPCs that attack on their own: no players, no player pets, nothing dead.
+-- Live attackable NPCs, including a companion that is passive on its own.
 -- If a value is secret, the mob counts as "not suitable".
-function ns.IsHostileNPC(unit)
+function ns.IsAttackableNPC(unit)
   if Flag(UnitCanAttack("player", unit)) ~= true then
     return false
   end
@@ -101,6 +98,12 @@ function ns.IsHostileNPC(unit)
   if Flag(UnitIsDeadOrGhost(unit)) ~= false then
     return false
   end
+  return true
+end
+
+-- Only red NPCs get a proximity bar and teach the aggro radius.
+function ns.IsHostileNPC(unit)
+  if not ns.IsAttackableNPC(unit) then return false end
   local reaction = Plain(UnitReaction(unit, "player"))
   if not reaction or reaction > 2 then
     return false
@@ -127,15 +130,15 @@ local function OnTaxi()
   return UnitOnTaxi ~= nil and Flag(UnitOnTaxi("player")) ~= false
 end
 
-local function InGroup()
+function ns.InGroup()
   return IsInGroup ~= nil and Flag(IsInGroup()) == true
 end
 
 -- Is the mob after you (not after your pet)?
--- How we know: "target" (it targets you), "threat" (you are on its threat list),
+-- How we know: "target" (it targets you), "threat" (you are tanking it),
 -- "pet" (it targets your pet), "hidden" (the game hides its target, as inside instances,
--- and you are not on its threat list) or "other" (someone else, or unknown).
-local function PullTargetKind(unit)
+-- and tanking is not confirmed) or "other" (someone else, or unknown).
+function ns.PullTargetKind(unit)
   local target = unit .. "target"
   if Flag(UnitIsUnit(target, "pet")) == true then
     return "pet"
@@ -145,16 +148,21 @@ local function PullTargetKind(unit)
     return "target"
   end
   local threat = UnitThreatSituation("player", unit)
-  if not issecretvalue(threat) and threat ~= nil then
+  if not issecretvalue(threat) and type(threat) == "number" and threat >= 2 then
     return "threat"
   end
   return targetsYou == nil and "hidden" or "other"
 end
 
--- A mob that just appeared (fresh spawn) or just left a fight (reset) ignores you for a moment.
+-- A mob that just left a fight (reset, evade) ignores you for a moment ...
+local function JustReset(state, now)
+  return state.calmSince ~= nil and now - state.calmSince < SPAWN_GRACE
+end
+ns.JustReset = JustReset
+
+-- ... and so does one that just appeared (fresh spawn).
 local function JustAwake(state, now)
-  return now - (state.addedAt or now) < SPAWN_GRACE
-    or (state.calmSince ~= nil and now - state.calmSince < SPAWN_GRACE)
+  return now - (state.addedAt or now) < SPAWN_GRACE or JustReset(state, now)
 end
 
 ---------------------------------------------------------------------------
@@ -173,141 +181,136 @@ local function MeanBelow(z)
   return density / share
 end
 
--- Fits a line "radius = a + b * level difference" to pulls, built-in pulls, non-pulls and
--- walk-bys (weighted). The starting values count like a few extra pulls, so a handful of pulls
--- cannot throw everything off. Per exact level difference it also remembers the span the pulls
--- fell into, for level differences that behave differently.
+-- Fit a non-decreasing line. Reweight residuals on each pass (Huber), and
+-- limit leverage from extreme levels, where the minimum radius dominates.
+-- Numerical bounds and shrinkage below are model settings, not game rules.
+local function Signature(s)
+  return string.format("%d,%.1f,%.1f,%.1f", s.ld, SampleDistance(s), s.lo, s.hi)
+end
+
+local function Special(cls)
+  return cls and cls ~= "normal" and cls ~= "trivial" and cls ~= "minus"
+end
+
 function ns.FitModel()
-  local db = ns.db
-  local n, sx, sy, sxx, sxy = 0, 0, 0, 0, 0
-  local buckets = {}
-
-  local function Add(ld, d, weight)
-    n = n + weight
-    sx = sx + weight * ld
-    sy = sy + weight * d
-    sxx = sxx + weight * ld * ld
-    sxy = sxy + weight * ld * d
+  local data, db = ns.data, ns.db
+  local records, own, used, builtin = {}, {}, 0, 0
+  local function Include(s, weight)
+    if s.excluded or SampleDistance(s) < MIN_PULL_DISTANCE then return end
+    if math.abs(s.ld) > 10 then weight = weight * (10 / math.abs(s.ld)) ^ 2 end
+    if s.legacy then weight = weight * 0.25 end
+    if Special(s.cls) then weight = weight * 0.25 end
+    records[#records + 1] = { s = s, w = weight }
   end
 
-  local function AddPull(sample, weight)
-    Add(sample.ld, SampleDistance(sample), weight)
-    local bucket = buckets[sample.ld]
-    if not bucket then
-      bucket = { n = 0, sumLo = 0, sumHi = 0 }
-      buckets[sample.ld] = bucket
-    end
-    bucket.n = bucket.n + weight
-    bucket.sumLo = bucket.sumLo + weight * sample.lo
-    bucket.sumHi = bucket.sumHi + weight * sample.hi
+  for _, s in ipairs(data.samples) do
+    local k = Signature(s)
+    own[k] = (own[k] or 0) + 1
+    if not s.excluded and SampleDistance(s) >= MIN_PULL_DISTANCE then used = used + 1 end
+    Include(s, 1)
   end
-
-  -- implausible entries already stored (from older versions) are skipped, not deleted
-  local used = 0
-  for _, sample in ipairs(db.samples) do
-    if SampleDistance(sample) >= MIN_PULL_DISTANCE then
-      AddPull(sample, 1)
-      used = used + 1
-    end
-  end
-  local builtin = ns.BUILTIN_SAMPLES or {}
-  for _, sample in ipairs(builtin) do
-    AddPull(sample, ns.BUILTIN_WEIGHT or 0.5)
-  end
-  local pullWeight = n
-
-  local function Solve()
-    local ka, kb = PRIOR_WEIGHT_BASE, PRIOR_WEIGHT_SLOPE
-    local m11, m12, m22 = n + ka, sx, sxx + kb
-    local r1 = sy + ka * db.baseRadius
-    local r2 = sxy + kb * db.perLevel
-    local det = m11 * m22 - m12 * m12
-    model.a = (r1 * m22 - m12 * r2) / det
-    model.b = (m11 * r2 - m12 * r1) / det
-  end
-
-  -- A non-pull only says "the radius is smaller than d". So it may only pull the line down:
-  -- first fit the pulls, then add just the non-pulls the line breaks (prediction above d).
-  Solve()
-  local broken = false
-  for _, sample in ipairs(db.safe) do
-    if sample.d >= MIN_NONPULL_DISTANCE and model.a + model.b * sample.ld > sample.d then
-      Add(sample.ld, sample.d, NONPULL_WEIGHT)
-      broken = true
-    end
-  end
-  if broken then
-    Solve()
-  end
-
-  -- How far the pulls spread around the line (mobs differ, and so does what you see of them).
-  local function Spread()
-    local sum = 0
-    local function Square(sample, weight)
-      local off = SampleDistance(sample) - (model.a + model.b * sample.ld)
-      sum = sum + weight * off * off
-    end
-    for _, sample in ipairs(db.samples) do
-      if SampleDistance(sample) >= MIN_PULL_DISTANCE then
-        Square(sample, 1)
+  -- Same PR1 measurement, including its whole interval, consumes one copy.
+  -- World defaults are not observations of instance pulls.
+  if data == db then
+    local weight = (ns.BUILTIN_WEIGHT or 0.5) / (1 + used / 34)
+    for _, s in ipairs(ns.BUILTIN_SAMPLES or {}) do
+      local k = Signature(s)
+      if (own[k] or 0) > 0 then
+        own[k] = own[k] - 1
+      else
+        Include(s, weight)
+        builtin = builtin + 1
       end
     end
-    for _, sample in ipairs(builtin) do
-      Square(sample, ns.BUILTIN_WEIGHT or 0.5)
-    end
-    return Clamp(math.sqrt(sum / pullWeight), MIN_SPREAD, MAX_SPREAD)
   end
 
-  -- Walk-bys: pulls only show mobs that noticed you, so on their own they make the radius look
-  -- too big. A mob you passed has its radius somewhere below that distance: it is added where
-  -- the line so far expects it, then the line is fitted again, a few times.
-  local passes = db.passes
-  if #passes > 0 and pullWeight >= PASS_MIN_PULLS then
-    local spread = Spread()
-    local weight = math.min(PASS_WEIGHT, PASS_MAX_SHARE * pullWeight / #passes)
-    local n0, sx0, sy0, sxx0, sxy0 = n, sx, sy, sxx, sxy
-    for _ = 1, PASS_ROUNDS do
-      local a, b = model.a, model.b
-      n, sx, sy, sxx, sxy = n0, sx0, sy0, sxx0, sxy0
-      for _, pass in ipairs(passes) do
-        local expected = a + b * pass.ld
-        local z = (pass.d - expected) / spread
-        if z > -2 then
-          Add(pass.ld, math.max(expected - spread * MeanBelow(z), MIN_PULL_DISTANCE), weight)
+  local a, b = db.baseRadius, db.perLevel
+  local spread = 3
+  for round = 1, PASS_ROUNDS do
+    local n, sx, sy, sxx, sxy = 0, 0, 0, 0, 0
+    local function Add(x, y, w)
+      n, sx, sy = n + w, sx + w*x, sy + w*y
+      sxx, sxy = sxx + w*x*x, sxy + w*x*y
+    end
+    local errors = {}
+    for _, row in ipairs(records) do
+      local s = row.s
+      local d, expected = SampleDistance(s), a + b * s.ld
+      local residual = math.abs(d - Clamp(expected, db.minRadius, db.maxRadius))
+      if not Special(s.cls) then errors[#errors + 1] = residual end
+      -- A grey mob on the floor cannot tell how steep the middle of the line is.
+      if expected > db.minRadius or d > db.minRadius + MIN_SPREAD then
+        local w = row.w * math.min(1, 1.5 * spread / math.max(0.01, residual))
+        Add(s.ld, d, w)
+      end
+    end
+    if #errors >= OUTLIER_MIN_SAMPLES then
+      table.sort(errors)
+      spread = Clamp(1.4826 * errors[math.ceil(#errors / 2)], MIN_SPREAD, MAX_SPREAD)
+    end
+    local pullWeight = n
+    if round > 1 then
+      for _, s in ipairs(data.safe) do
+        if s.d >= MIN_NONPULL_DISTANCE and a + b * s.ld > s.d then
+          Add(s.ld, s.d, NONPULL_WEIGHT)
         end
       end
-      Solve()
+      if #data.passes > 0 and pullWeight >= PASS_MIN_PULLS then
+        local w = math.min(PASS_WEIGHT, PASS_MAX_SHARE * pullWeight / #data.passes)
+        for _, s in ipairs(data.passes) do
+          local expected = a + b * s.ld
+          local z = (s.d - expected) / spread
+          if z > -2 then Add(s.ld, math.max(expected - spread * MeanBelow(z), MIN_PULL_DISTANCE), w) end
+        end
+      end
+    end
+    local m11, m22 = n + PRIOR_WEIGHT_BASE, sxx + PRIOR_WEIGHT_SLOPE
+    local r1, r2 = sy + PRIOR_WEIGHT_BASE * db.baseRadius, sxy + PRIOR_WEIGHT_SLOPE * db.perLevel
+    b = Clamp((m11 * r2 - sx * r1) / (m11*m22 - sx*sx), 0, 2)
+    a = (r1 - sx*b) / m11
+  end
+  model.a, model.b, model.spread = a, b, spread
+  model.n, model.builtin = used, builtin
+  model.safe, model.passes = #data.safe, #data.passes
+  -- One shrunken residual per classification, never a jump at one level.
+  model.classes = {}
+  for _, row in ipairs(records) do
+    local s = row.s
+    if Special(s.cls) then
+      local c = model.classes[s.cls] or { n = 0, sum = 0 }
+      local w = s.legacy and 0.25 or 1
+      c.n = c.n + w
+      c.sum = c.sum + w * Clamp(SampleDistance(s) - a - b*s.ld, -2*spread, 2*spread)
+      model.classes[s.cls] = c
     end
   end
-
-  model.n = used -- (what the status shows and what the outlier check counts)
-  model.safe = #db.safe
-  model.passes = #passes
-  model.builtin = #builtin
-  model.buckets = buckets
   ns.FitLootBonus()
   ns.FitStealth()
 end
 
-function ns.PredictRadius(levelDiff)
-  local db = ns.db
-  local radius = model.a + model.b * levelDiff
-  -- If the line disagrees with the pulls at exactly this level difference,
-  -- move it into their span (e.g. when higher mobs behave differently).
-  local bucket = model.buckets[levelDiff]
-  if bucket and bucket.n >= BUCKET_MIN_SAMPLES then
-    radius = Clamp(radius, bucket.sumLo / bucket.n, bucket.sumHi / bucket.n)
-  end
-  return Clamp(radius, db.minRadius, db.maxRadius)
+function ns.PredictRadius(levelDiff, cls)
+  local c = model.classes[cls]
+  local correction = c and c.sum / (c.n + 4) or 0
+  return Clamp(model.a + model.b * levelDiff + correction, ns.db.minRadius, ns.db.maxRadius)
+end
+
+function ns.CancelLearning()
+  pending, playerWasInCombat, lastNonPull = nil, false, -math.huge
+  ns.CancelLinks()
+  ns.CancelDungeonPacks()
+  ns.ClearMeasurements()
 end
 
 function ns.ForgetLearned()
-  wipe(ns.db.samples)
-  wipe(ns.db.safe)
-  wipe(ns.db.passes)
+  ns.CancelLearning()
+  for _, profile in ipairs({ns.db, ns.db.dungeon}) do
+    for _, key in ipairs(ns.LISTS) do wipe(profile[key]) end
+  end
   wipe(passedAt)
-  wipe(ns.db.loot)
-  wipe(ns.db.stealth)
+  wipe(ns.db.links)
+  ns.CancelDungeonPacks(true)
+  for _, entry in ipairs(ns.db.log) do entry.forgotten = true end
+  ns.FitLinks()
   ns.FitModel()
 end
 
@@ -318,7 +321,7 @@ end
 local function Store(list, entry)
   list[#list + 1] = entry
   while #list > MAX_SAMPLES do
-    table.remove(list, 1)
+    ns.TrimSample(list)
   end
 end
 
@@ -343,15 +346,19 @@ function ns.RememberPlayerState()
   stealthWasSure = ns.GetStealth() == true
 end
 
+-- Were you in combat at the last measurement? (Also true when the game hides it.)
+function ns.WasInCombat()
+  return playerWasInCombat ~= false
+end
+
 -- Logs a pull, then learns from it or tells (in the debug window) why not.
 -- pull: the mob's state and what was measured just before (taken at the pull, so a waiting
 -- pull is not changed by later measurements), when it happened and how it was recognized.
--- Pulls while you already fight (adds, chain pulls) and pulls of others in your group are not
--- logged: they say nothing about the radius but are most of all pulls (in a dungeon nearly
--- all), and would push the telling entries out of the log.
+-- Skip individual adds and other players' single pulls. Keep simultaneous
+-- groups for checking the displayed count, even when learning is blocked.
 local function Finish(pull, now, reason, message)
   local ofOthers = reason and pull.inGroup and pull.how ~= "target" and pull.how ~= "threat" and pull.how ~= "pet"
-  if reason ~= "combat" and not ofOthers then
+  if pull.grp > 1 or (reason ~= "combat" and not ofOthers) then
     local result = pull.stealthed and "stealth" or pull.looting and "loot" or "learned"
     ns.LogPull(pull.entry, reason or result, {
       grp = pull.grp,
@@ -367,9 +374,9 @@ local function Finish(pull, now, reason, message)
   end
 
   local ld, d = pull.ld, pull.d
-  local sample = { ld = ld, d = Round(d), lo = Round(pull.lo), hi = Round(pull.hi) }
+  local sample = { cls = pull.entry.cls, ld = ld, d = Round(d), lo = Round(pull.lo), hi = Round(pull.hi) }
   if pull.stealthed then
-    Store(ns.db.stealth, sample)
+    Store(ns.data.stealth, sample)
     ns.FitModel()
     ns.DebugEvent(string.format(L.DEBUG_LEARNED_STEALTH, ld, ns.Num(d), ns.StealthPercent()))
     if ns.db.learnMessages then
@@ -378,7 +385,7 @@ local function Finish(pull, now, reason, message)
     return
   end
   if pull.looting then
-    Store(ns.db.loot, sample)
+    Store(ns.data.loot, sample)
     ns.FitModel()
     ns.DebugEvent(string.format(L.DEBUG_LEARNED_LOOT, ld, ns.Num(d), ns.Num(model.lootBonus)))
     if ns.db.learnMessages then
@@ -386,7 +393,7 @@ local function Finish(pull, now, reason, message)
     end
     return
   end
-  Store(ns.db.samples, sample)
+  Store(ns.data.samples, sample)
   ns.FitModel()
   ns.DebugEvent(string.format(L.DEBUG_LEARNED_PULL, ld, ns.Num(d)))
 
@@ -400,14 +407,13 @@ end
 --   * you were not in combat before,
 --   * you did not attack or cast in the last seconds,
 --   * the mob was measured just before and is after you.
--- If several mobs enter combat at once, only the closest counts;
--- the others came along through group aggro.
+-- Simultaneous pulls stay in the journal and can still teach Links.lua.
 -- A pull while you loot, open or gather is stored apart (looting pulls). You cannot move then,
 -- so instead of "you closed in" it only needs a mob that was awake (not just spawned or reset).
 -- A pull while you are stealthed is stored apart too (mobs notice you much later then).
 -- If nothing yet shows that the mob is after you (inside instances its target is hidden), the
--- pull waits a moment for you to show up on its threat list (CheckPendingPull).
-function ns.LearnFromPulls(pulls, now)
+-- pull waits a moment for you to start tanking it (CheckPendingPull).
+function ns.LearnFromPulls(pulls, now, watch, states)
   if #pulls == 0 then
     return
   end
@@ -421,14 +427,16 @@ function ns.LearnFromPulls(pulls, now)
       best = state
     end
   end
-  local kind = PullTargetKind((best or pulls[1]).unit)
+  local kind = ns.PullTargetKind((best or pulls[1]).unit)
   local stealthed = playerWasStealthed
   local looting = not stealthed and ns.IsLooting(now) -- (picking pockets opens the loot window too)
-  local inGroup = InGroup()
+  local inGroup = ns.InGroup()
 
   local reason, message
   if playerWasInCombat ~= false then
     reason, message = "combat", L.DEBUG_IGNORED_COMBAT
+  elseif #pulls > 1 then
+    reason, message = "multiple", L.DEBUG_MULTIPLE
   elseif stealthed and not stealthWasSure then
     reason, message = "unsure", L.DEBUG_IGNORED_STEALTH
   elseif not looting and now - lastPlayerAction < ACTION_GRACE then
@@ -436,7 +444,7 @@ function ns.LearnFromPulls(pulls, now)
     reason, message = "action", string.format(L.DEBUG_IGNORED_ACTION, now - lastPlayerAction)
   elseif unmeasured or not best then
     reason, message = "unmeasured", L.DEBUG_IGNORED_UNMEASURED
-  elseif not best.hi then
+  elseif not best.hi or best.hi - best.lo > 5 then
     reason, message = "far", L.DEBUG_IGNORED_FAR
   elseif not best.exactLevel then
     reason, message = "level", L.DEBUG_IGNORED_LEVEL
@@ -451,19 +459,39 @@ function ns.LearnFromPulls(pulls, now)
     end
   elseif (not stealthed and best.estimate < MIN_PULL_DISTANCE) or (best.speed and best.speed > MAX_PULL_MOB_SPEED) then
     reason, message = "odd", L.DEBUG_IGNORED_ODD
-  elseif kind == "pet" then
+  elseif kind == "pet" or (inGroup and kind ~= "target") then
     reason, message = "target", L.DEBUG_IGNORED_TARGET
   elseif stealthed then
     if best.estimate > ns.PredictRadius(best.levelDiff) + MAX_STEALTH_EXCESS then
       reason, message = "outlier", string.format(L.DEBUG_IGNORED_OUTLIER, ns.Num(best.estimate))
     end
-  elseif model.n >= OUTLIER_MIN_SAMPLES and math.abs(best.estimate - ns.PredictRadius(best.levelDiff)) > MAX_OUTLIER then
-    reason, message = "outlier", string.format(L.DEBUG_IGNORED_OUTLIER, ns.Num(best.estimate))
+  elseif model.n >= OUTLIER_MIN_SAMPLES then
+    local delta = best.estimate - ns.PredictRadius(best.levelDiff, best.cls)
+    local limit = 3 * model.spread + (best.highest - best.lowest) / 2
+    -- A tight normal fit can reject the very excess the loot model needs to learn.
+    -- Extend only the upper bound for a stationary, directly targeted player.
+    if looting and delta > 0 and kind == "target" and best.playerSpeed == 0
+        and now - lastPlayerAction >= ACTION_GRACE then
+      limit = math.max(limit, ns.MAX_LOOT_BONUS)
+    end
+    if math.abs(delta) > limit then
+      reason, message = "outlier", string.format(L.DEBUG_IGNORED_OUTLIER, ns.Num(best.estimate))
+    end
   end
 
   local pull = { state = best or pulls[1], at = now, grp = #pulls, how = kind, looting = looting or nil,
                  stealthed = stealthed and stealthWasSure or nil, inGroup = inGroup }
-  pull.entry = ns.PullEntry(pull.state, now)
+  pull.entry = ns.PullEntry(pull.state, now, pulls)
+  -- Only combine immediately classified dungeon events. A distance
+  -- sample or a pending solo pull must keep its own result.
+  if watch and reason and ns.JoinDungeonLog(watch, pull.entry, pulls, states, now) then
+    ns.DebugEvent(message)
+    return
+  end
+  if reason == "multiple" and not inGroup and not stealthed and not looting
+      and now - lastPlayerAction >= ACTION_GRACE then
+    ns.RecordCamp(pull.entry, pulls, now)
+  end
   if Flag(UnitAffectingCombat("player")) == true then
     pull.fightAt = now
   end
@@ -484,7 +512,7 @@ function ns.LearnFromPulls(pulls, now)
 end
 
 -- A pull waiting for a sign that the mob is after you: checked again every measurement.
--- Learned once you are on its threat list (or it targets you). Not learned when you attack or
+-- Learned once you are tanking it (or it targets you). Not learned when you attack or
 -- cast first (that puts you on the list too), when it goes for your pet, when its nameplate
 -- disappears, or when nothing shows up within CONFIRM_WINDOW seconds.
 function ns.CheckPendingPull(now)
@@ -499,16 +527,14 @@ function ns.CheckPendingPull(now)
   local reason, message
   if pull.acted then
     reason, message = "acted", L.DEBUG_IGNORED_ACTED
-  elseif pull.state.removed then
+  elseif pull.state.removed or now - pull.at >= CONFIRM_WINDOW or ns.InGroup() then
     reason, message = "target", L.DEBUG_IGNORED_TARGET
   else
-    local kind = PullTargetKind(pull.state.unit)
+    local kind = ns.PullTargetKind(pull.state.unit)
     if kind == "target" or kind == "threat" then
       pull.how = kind
     elseif kind == "pet" then
       pull.how = kind
-      reason, message = "target", L.DEBUG_IGNORED_TARGET
-    elseif now - pull.at >= CONFIRM_WINDOW then
       reason, message = "target", L.DEBUG_IGNORED_TARGET
     else
       return
@@ -531,11 +557,20 @@ function ns.CheckNonPull(state, now, radius)
     state.insideSince = nil
   end
   state.lastNonPullCheck = now
+  -- Walking near a stationary mob is a pass, not a second, stronger
+  -- stationary non-pull. Compare positions too if speed is unavailable.
+  local moved = state.lastX and state.standX and
+    (state.lastX - state.standX)^2 + (state.lastY - state.standY)^2 > 1
+  if moved or (state.playerSpeed and state.playerSpeed > 0) then
+    state.insideSince, state.standX, state.standY = nil, nil, nil
+    return
+  end
+  if not state.standX then state.standX, state.standY = state.lastX, state.lastY end
 
   -- needs a real upper bound (not "beyond 40 yd"), an exact level and a calm, visible you
   -- that is not looting, and a mob that is awake: not just spawned or reset (those ignore you
   -- for a few seconds)
-  if not state.hi or not state.highest or not state.exactLevel or state.nonPullRecorded
+  if not state.hi or state.hi - state.lo > 5 or Special(state.cls) or not state.highest or not state.exactLevel or state.nonPullRecorded
       or playerWasInCombat ~= false or playerWasStealthed or OnTaxi() or JustAwake(state, now)
       or ns.IsLooting(now) or state.highest < MIN_NONPULL_DISTANCE then
     state.insideSince = nil
@@ -552,7 +587,7 @@ function ns.CheckNonPull(state, now, radius)
   lastNonPull = now
   state.nonPullRecorded = true
   ns.LogNonPull(state, now)
-  Store(ns.db.safe, { ld = state.levelDiff, d = Round(state.highest) })
+  Store(ns.data.safe, { ld = state.levelDiff, d = Round(state.highest) })
   ns.FitModel()
   ns.DebugEvent(string.format(L.DEBUG_LEARNED_NONPULL, state.levelDiff, ns.Num(state.highest),
     ns.Num(ns.PredictRadius(state.levelDiff))))
@@ -569,24 +604,25 @@ function ns.CheckPass(state, now)
   local gap = state.passTime and now - state.passTime > NONPULL_MAX_GAP
   state.passTime = now
   -- needs a fine distance (no 5-yard steps), and you visible and calm like for a non-pull
-  if gap or not state.particles or not state.hi or not state.exactLevel or playerWasInCombat ~= false
+  if gap or not state.particles or not state.hi or state.hi - state.lo > 5 or Special(state.cls) or not state.exactLevel or playerWasInCombat ~= false
       or playerWasStealthed or OnTaxi() or JustAwake(state, now) or ns.IsLooting(now) then
     state.sliceStart, state.sliceBefore = nil, nil
     return
   end
+  -- Take the larger of two adjacent minima, allowing for uncertainty.
+  -- A single distant particle shouldn't define the entire passage.
+  local bound = state.estimate + (state.highest - state.estimate) * 0.25
   if not state.sliceStart then
-    state.sliceStart, state.sliceMax = now, state.highest
+    state.sliceStart, state.sliceMin = now, bound
     return
   end
-  state.sliceMax = math.max(state.sliceMax, state.highest)
-  if now - state.sliceStart < PASS_SLICE then
-    return
-  end
+  state.sliceMin = math.min(state.sliceMin, bound)
+  if now - state.sliceStart < PASS_SLICE then return end
   if state.sliceBefore then
-    local kept = math.max(state.sliceBefore, state.sliceMax)
+    local kept = math.max(state.sliceBefore, state.sliceMin)
     state.passed = math.min(state.passed or kept, kept)
   end
-  state.sliceBefore, state.sliceStart, state.sliceMax = state.sliceMax, now, state.highest
+  state.sliceBefore, state.sliceStart, state.sliceMin = state.sliceMin, now, bound
 end
 
 -- The mob's nameplate is gone: learn from the walk-by, if there was a telling one. (A mob that
@@ -606,108 +642,6 @@ function ns.FinishPass(state, now)
     end
     passedAt[state.guid] = now
   end
-  Store(ns.db.passes, { ld = state.levelDiff, d = Round(d) })
+  Store(ns.data.passes, { ld = state.levelDiff, d = Round(d) })
   ns.FitModel()
-end
-
----------------------------------------------------------------------------
--- Export and import (for sharing and for the built-in starting data)
----------------------------------------------------------------------------
-
--- One line: "PR1:" pulls "|" non-pulls; a pull is "ld,d,lo,hi", a non-pull "ld,d".
-function ns.ExportString()
-  local pulls, safes = {}, {}
-  for _, s in ipairs(ns.db.samples) do
-    pulls[#pulls + 1] = string.format("%d,%.1f,%.1f,%.1f", s.ld, SampleDistance(s), s.lo, s.hi)
-  end
-  for _, s in ipairs(ns.db.safe) do
-    safes[#safes + 1] = string.format("%d,%.1f", s.ld, s.d)
-  end
-  return EXPORT_PREFIX .. table.concat(pulls, ";") .. "|" .. table.concat(safes, ";")
-end
-
-local function Sane(ld, ...)
-  if not ld or ld < -60 or ld > 60 or ld ~= math.floor(ld) then
-    return false
-  end
-  for i = 1, select("#", ...) do
-    local v = select(i, ...)
-    if not v or v < 0 or v > 100 then
-      return false
-    end
-  end
-  return true
-end
-
--- Parses an export string. Returns pulls, non-pulls (lists), or nil if nothing usable.
-function ns.ParseExport(text)
-  text = (text or ""):gsub("%s+", "")
-  if text:sub(1, #EXPORT_PREFIX) ~= EXPORT_PREFIX then
-    return nil
-  end
-  local body = text:sub(#EXPORT_PREFIX + 1)
-  local pullPart, safePart = body:match("^([^|]*)|?(.*)$")
-  local pulls, safes = {}, {}
-  -- numbers always have exactly one decimal in an export, so a cut-off entry ("15.") fails
-  local NUM = "(%d+%.%d)"
-  for entry in (pullPart or ""):gmatch("[^;]+") do
-    local ld, d, lo, hi = entry:match("^(%-?%d+)," .. NUM .. "," .. NUM .. "," .. NUM .. "$")
-    ld, d, lo, hi = tonumber(ld), tonumber(d), tonumber(lo), tonumber(hi)
-    if Sane(ld, d, lo, hi) and lo <= d and d <= hi then
-      pulls[#pulls + 1] = { ld = ld, d = d, lo = lo, hi = hi }
-    end
-  end
-  for entry in (safePart or ""):gmatch("[^;]+") do
-    local ld, d = entry:match("^(%-?%d+)," .. NUM .. "$")
-    ld, d = tonumber(ld), tonumber(d)
-    if Sane(ld, d) then
-      safes[#safes + 1] = { ld = ld, d = d }
-    end
-  end
-  if #pulls == 0 and #safes == 0 then
-    return nil
-  end
-  return pulls, safes
-end
-
-local function PullKey(s)
-  return string.format("%d,%.1f,%.1f,%.1f", s.ld, SampleDistance(s), s.lo, s.hi)
-end
-
-local function SafeKey(s)
-  return string.format("%d,%.1f", s.ld, s.d)
-end
-
--- Adds the entries you do not have yet. Equal entries can be real (with 5-yard steps several
--- pulls measure exactly the same), so they are counted: importing the same export twice
--- changes nothing, but an export with the same pull twice adds both. Returns how many were new.
-local function Merge(list, entries, Key)
-  local have = {}
-  for _, s in ipairs(list) do
-    local key = Key(s)
-    have[key] = (have[key] or 0) + 1
-  end
-  local seen, added = {}, 0
-  for _, s in ipairs(entries) do
-    local key = Key(s)
-    seen[key] = (seen[key] or 0) + 1
-    if seen[key] > (have[key] or 0) then
-      Store(list, s)
-      added = added + 1
-    end
-  end
-  return added
-end
-
--- Adds the pulls and non-pulls from an export string, skipping ones you already have
--- (importing the same export twice changes nothing). Returns the new counts, or nil.
-function ns.ImportString(text)
-  local pulls, safes = ns.ParseExport(text)
-  if not pulls then
-    return nil
-  end
-  local newPulls = Merge(ns.db.samples, pulls, PullKey)
-  local newSafes = Merge(ns.db.safe, safes, SafeKey)
-  ns.FitModel()
-  return newPulls, newSafes
 end

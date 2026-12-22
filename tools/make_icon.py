@@ -3,6 +3,7 @@
 Writes
   Media/PullRadar.tga         64x64, used by the game (addon list, addon compartment)
   Media/PullRadarMinimap.tga  64x64, round, for the minimap button
+  Media/Chain.tga             32x32, gold link for recurring dungeon packs
   Media/logo.png              400x400, for CurseForge and GitHub (not packaged)
 
 Usage:  pip install pillow
@@ -104,14 +105,41 @@ def round_icon(icon: Image.Image) -> Image.Image:
     return out
 
 
+def draw_chain():
+    """Two open links and a solid center, legible at nameplate size."""
+    size = 320
+    image = Image.new("RGBA", (size, size))
+    draw = ImageDraw.Draw(image)
+    paths = []
+    for sign in (-1, 1):
+        points = [(sign * 36, -52)]
+        for i in range(41):
+            angle = i * math.pi / 40
+            points.append((sign * (102 + 52 * math.sin(angle)), -52 * math.cos(angle)))
+        points.append((sign * 36, 52))
+        paths.append(points)
+    paths.append([(-64, 0), (64, 0)])
+    for width, color, lift in ((68, "#130A03", 2), (43, "#B56413", 3),
+                               (35, "#FFD02C", -2), (13, "#FFF3A1", -10)):
+        for path in paths:
+            points = [(round(160 + (x+y)/math.sqrt(2)), round(160 + (y-x)/math.sqrt(2)) + lift)
+                      for x, y in path]
+            draw.line(points, fill=color, width=width, joint="curve")
+            r = width // 2
+            for x, y in (points[0], points[-1]):
+                draw.ellipse((x-r, y-r, x+r, y+r), fill=color)
+    return image.resize((32, 32), Image.LANCZOS)
+
+
 def main():
     icon = draw_icon()
     media = ROOT / "Media"
     media.mkdir(exist_ok=True)
     icon.resize((64, 64), Image.LANCZOS).save(media / "PullRadar.tga")
     round_icon(icon).resize((64, 64), Image.LANCZOS).save(media / "PullRadarMinimap.tga")
+    draw_chain().save(media / "Chain.tga")
     icon.resize((400, 400), Image.LANCZOS).save(media / "logo.png")
-    print("wrote PullRadar.tga, PullRadarMinimap.tga and logo.png in", media)
+    print("wrote PullRadar.tga, PullRadarMinimap.tga, Chain.tga and logo.png in", media)
 
 
 if __name__ == "__main__":

@@ -33,18 +33,18 @@ local MARK_MIN_TRAVEL = 1     -- yards you and the mob moved between two marks t
 -- Your position in yards, plus a key that changes with zone or instance.
 function ns.GetPlayerPosition()
   local ok, y, x, _, instanceID = pcall(UnitPosition, "player")
-  if ok and x and y and not issecretvalue(x) and not issecretvalue(y) then
+  if ok and not issecretvalue(x) and not issecretvalue(y) and x and y then
     return x, y, issecretvalue(instanceID) and "unit" or ("unit:" .. tostring(instanceID))
   end
   if C_Map and C_Map.GetBestMapForUnit then
     local mapID = C_Map.GetBestMapForUnit("player")
-    if mapID and not issecretvalue(mapID) then
+    if not issecretvalue(mapID) and mapID then
       local mapPosition = C_Map.GetPlayerMapPosition(mapID, "player")
-      if mapPosition and not issecretvalue(mapPosition) then
+      if not issecretvalue(mapPosition) and mapPosition then
         local continentID, worldPosition = C_Map.GetWorldPosFromMapPos(mapID, mapPosition)
-        if worldPosition then
+        if not issecretvalue(worldPosition) and worldPosition and not issecretvalue(continentID) then
           local wx, wy = worldPosition:GetXY()
-          if wx and wy then
+          if not issecretvalue(wx) and not issecretvalue(wy) and wx and wy then
             return wx, wy, "map:" .. tostring(continentID)
           end
         end
@@ -141,6 +141,151 @@ end
 
 -- Updates the mob's candidates with a new measurement.
 -- Returns the estimated distance and its span (lowest, highest).
+-- With a straight approach the range history is unchanged if a mob is
+-- reflected across the path. Keep that ambiguity until a lateral move.
+local function UpdateAxis(state, x, y, restart)
+  if restart then
+    state.marks = nil
+    state.axis = { x = x, y = y }
+    return
+  end
+  local axis = state.axis
+  if not axis then return end
+  local dx, dy = x - axis.x, y - axis.y
+  if not axis.dx then
+    local length = math.sqrt(dx*dx + dy*dy)
+    if length >= 2 then axis.dx, axis.dy = dx / length, dy / length end
+  elseif math.abs(dx * axis.dy - dy * axis.dx) > 1.5 then
+    state.axis = nil
+  end
+end
+
+-- For stationary mobs, each inward range crossing is a much stronger
+-- observation than a whole annulus of candidate positions. On a straight
+-- leg fit (x - center)^2 + side^2 = (mark + reach)^2 at crossing midpoints.
+-- Side is unsigned. Links.lua must allow for either side of the path.
+local function Crossings(state, x, y, lower, upper, speed, now)
+  local axis = state.axis
+  state.cross = nil
+  if not axis or speed ~= 0 then
+    state.marks = nil
+    return
+  end
+  local m = state.marks
+  if not m or m.axis ~= axis or now - m.at > MAX_STEP or lower > m.lower then
+    m = {axis=axis, n=0, sx=0, sy=0, sxx=0, sxy=0}
+    state.marks = m
+  end
+  if axis.dx and m.lower and m.lower == upper and upper then
+    local midX, midY = (x + m.x)/2, (y + m.y)/2
+    local t = (midX-axis.x)*axis.dx + (midY-axis.y)*axis.dy
+    if m.lastT and t > m.lastT then m.rate = math.min(1, (m.lastMark-upper)/(t-m.lastT)) end
+    m.lastT, m.lastMark = t, upper
+    local r = upper + REACH_MAX/2
+    -- A mid-tick crossing can be off by half a step. If every crossing
+    -- allows the very same on-axis center, don't turn that rounding
+    -- error into several yards of apparent lateral separation.
+    local halfStep = math.sqrt((x-m.x)^2 + (y-m.y)^2)/2
+    m.minCenter = math.max(m.minCenter or -math.huge, t+r-halfStep)
+    m.maxCenter = math.min(m.maxCenter or math.huge, t+r+halfStep)
+    local z = r*r - t*t
+    m.n, m.sx, m.sy = m.n+1, m.sx+t, m.sy+z
+    m.sxx, m.sxy = m.sxx+t*t, m.sxy+t*z
+    local det = m.n*m.sxx - m.sx*m.sx
+    if m.n >= 3 and det > 0 then
+      local center = (m.sx*m.sy - m.n*m.sxy)/(2*det)
+      local side2 = (m.sy + 2*center*m.sx)/m.n - center*center
+      if m.minCenter <= m.maxCenter then
+        center, side2 = (m.minCenter + m.maxCenter)/2, 0
+      end
+      if center > t and side2 >= -r*2 and side2 < r*r then
+        local side = math.sqrt(math.max(0, side2))
+        if side2 < 0 then center = (m.sx + m.sumR + r) / m.n end
+        m.fit = {x=axis.x+center*axis.dx, y=axis.y+center*axis.dy, side=side}
+      else
+        m.fit = nil
+      end
+    end
+    m.sumR = (m.sumR or 0) + r
+  end
+  m.lower, m.x, m.y, m.at = lower, x, y, now
+  if not m.fit and axis.dx and m.n >= 2 and speed == 0 then
+    -- Before a three-point fit, use the average closing rate over
+    -- the most recent two marks, only within the observed bracket.
+    local t = (x-axis.x)*axis.dx + (y-axis.y)*axis.dy
+    if m.rate and m.rate > 0 and upper and t >= m.lastT then
+      return Clamp(m.lastMark - (t - m.lastT)*m.rate, lower, upper)
+    end
+  end
+  if m.fit then
+    local dx, dy = m.fit.x - x, m.fit.y - y
+    local along = dx*axis.dx + dy*axis.dy
+    local d = math.sqrt(along*along + m.fit.side^2) - REACH_MAX/2
+    if upper and d >= lower - 1 and d <= upper + 1 and along > 0 then
+      state.cross = m.fit
+      return Clamp(d, lower, upper)
+    end
+  end
+end
+
+-- When the player turns, keep the crossings from both legs for the
+-- neighbour display. A stationary mob lies on a circle around the player
+-- at each crossing. Sample the most recent circle against the earlier
+-- ones, retaining the spread so a second plausible direction counts too.
+local directions = {}
+for i = 0, 119 do
+  local angle = math.pi * i / 60
+  directions[i+1] = { math.cos(angle), math.sin(angle) }
+end
+
+local function FitStationary(marks)
+  local last = marks[#marks]
+  local sum, sx, sy = 0, 0, 0
+  for _, dir in ipairs(directions) do
+    local x, y = last.x + last.r*dir[1], last.y + last.r*dir[2]
+    local loss = 0
+    for j = 1, #marks-1 do
+      local m = marks[j]
+      local dx, dy = x-m.x, y-m.y
+      local error = math.sqrt(dx*dx+dy*dy) - m.r
+      loss = loss + error*error / m.variance
+      if loss > 18 then break end
+    end
+    if loss <= 18 then
+      local w = math.exp(-0.5*loss)
+      sum, sx, sy = sum+w, sx+w*dir[1], sy+w*dir[2]
+    end
+  end
+  if sum == 0 then return end
+  sx, sy = sx/sum, sy/sum
+  local variance = math.max(0, last.r^2 * (1-sx*sx-sy*sy))
+  return { x=last.x+last.r*sx, y=last.y+last.r*sy, variance=variance }
+end
+
+local function StationaryMarks(state, x, y, lower, upper, speed, restart)
+  if speed ~= 0 or restart then state.staticMarks, state.staticFit = nil, nil end
+  if speed ~= 0 then return end
+  local m = state.staticMarks
+  if not m then
+    m = {}
+    state.staticMarks = m
+  elseif m.lo ~= lower then
+    local mark = m.lo == upper and upper or m.hi == lower and lower
+    local travel2 = (x-m.x)^2 + (y-m.y)^2
+    if not mark or travel2 > 25 then
+      wipe(m)
+    elseif travel2 > 0 then
+      if #m == 8 then table.remove(m,1) end
+      -- Midpoint uncertainty includes the length of the sampling interval.
+      m[#m+1] = { x=(x+m.x)/2, y=(y+m.y)/2, r=mark+REACH_MAX/2,
+                   variance=MEASURE_TOLERANCE^2 + travel2/12 }
+    end
+    state.staticFit = nil
+    if not state.axis and #m >= 4 then state.staticFit = FitStationary(m) end
+  end
+  m.x, m.y, m.lo, m.hi = x, y, lower, upper
+end
+
 local function Track(state, px, py, lower, upper, now, speed)
   local dt = state.trackTime and math.min(now - state.trackTime, MAX_STEP) or 0
   state.trackTime = now
@@ -162,6 +307,35 @@ local function Track(state, px, py, lower, upper, now, speed)
     end
   end
 
+  local restart = not state.particles or dt >= MAX_STEP
+  UpdateAxis(state, px, py, restart)
+  StationaryMarks(state, px, py, lower, upper, speed, restart)
+  local crossing = Crossings(state, px, py, lower, upper, speed, now)
+  -- Immediately after a crossing, travel since that mark also bounds
+  -- a walking mob. Blend that observation out as its direction can change.
+  if speed and speed > 0 and state.lastX and dt < MAX_STEP and upper then
+    local travel = speed * dt + math.sqrt((px-state.lastX)^2 + (py-state.lastY)^2)
+    if lower ~= state.prevLo then
+      state.edgeMark = upper == state.prevLo and upper or lower == state.prevHi and lower or nil
+      state.edgeTravel = travel / 2
+    elseif state.edgeMark then
+      state.edgeTravel = state.edgeTravel + travel
+    end
+    local width = upper - lower
+    if state.edgeMark and state.edgeTravel < width then
+      local sign = state.edgeMark == lower and 1 or -1
+      local projected = state.edgeMark + sign * state.edgeTravel * 0.75
+      local weight = 1 - state.edgeTravel / width
+      crossing = mean + weight * (projected - mean)
+    end
+  else
+    state.edgeMark = nil
+  end
+  state.lastX, state.lastY, state.prevLo, state.prevHi = px, py, lower, upper
+  if crossing then
+    mean = crossing
+    lowest, highest = math.min(lowest, mean), math.max(highest, mean)
+  end
   local survivors = #kept
   if survivors < RESAMPLE_BELOW then
     for i = survivors + 1, PARTICLE_COUNT do
@@ -231,12 +405,13 @@ end
 -- Measures a mob: coarse range from items, refined when your position is known,
 -- otherwise by the timing of the 5-yard marks.
 -- Returns distance estimate, lowest, highest (or nil when nothing can be measured).
-function ns.MeasureMob(unit, state, px, py, now)
+function ns.MeasureMob(unit, state, px, py, now, ...)
   local lower, upper = ns.GetDistanceRange(unit)
   state.lo, state.hi = lower, upper
   state.speed = ns.GetMobSpeed(unit)
-  state.playerSpeed = ns.GetMobSpeed("player")
+  if select("#", ...) > 0 then state.playerSpeed = ... else state.playerSpeed = ns.GetMobSpeed("player") end
   if not lower then
+    state.markRate, state.markTime, state.particles = nil, nil, nil
     return nil
   end
   now = now or GetTime()
@@ -247,7 +422,8 @@ function ns.MeasureMob(unit, state, px, py, now)
       return estimate, lowest, highest
     end
   end
-  state.particles = nil
+  state.particles, state.axis, state.cross, state.marks = nil, nil, nil, nil
+  state.lastX, state.lastY = nil, nil
   local timed = TrackSteps(state, lower, upper, now)
   if timed then
     return timed, lower, upper

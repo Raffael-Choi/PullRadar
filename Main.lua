@@ -18,23 +18,46 @@ local function IsFocus(unit)
   return Flag(UnitIsUnit(unit, "target")) == true or Flag(UnitIsUnit(unit, "mouseover")) == true
 end
 
+function ns.ClearMeasurements()
+  ns.ClearApproach()
+  for unit, state in pairs(unitState) do
+    state.removed = true
+    unitState[unit] = {
+      unit = unit, guid = state.guid, inCombat = state.inCombat, addedAt = GetTime(),
+    }
+    ns.HideBar(bars[unit])
+    ns.SetBarFriends(bars[unit], 0)
+  end
+end
+
 local function UpdateAll()
   local db = ns.db
+  local profile = ns.InDungeon() and db.dungeon or db
+  if profile ~= ns.data then
+    ns.CancelLearning()
+    ns.data = profile
+    ns.FitModel()
+  end
   local now = GetTime()
   wipe(pulls)
   local playerDead = Flag(UnitIsDeadOrGhost("player")) ~= false
 
-  local px, py, key = ns.GetPlayerPosition()
+  -- Dungeon tracking only needs range checks. A usable UI map ID does
+  -- not imply that the coordinate APIs are available on that map.
+  local px, py, key
+  if profile~=db.dungeon then px,py,key=ns.GetPlayerPosition() end
   ns.finePositionActive = px ~= nil
   if key ~= positionKey then
     -- new zone or instance: old candidate positions mean nothing here
     positionKey = key
     for _, state in pairs(unitState) do
       state.particles = nil
+      state.trail, state.sighting = nil, nil
     end
   end
 
   local debugTarget, danger
+  local playerSpeed = ns.GetMobSpeed("player")
   local stealthed = ns.GetStealth() == true
   local looting = ns.IsLooting(now)
   for unit, overlay in pairs(bars) do
@@ -54,21 +77,27 @@ local function UpdateAll()
     state.inCombat = inCombat
 
     local levelDiff, exactLevel
-    if db.enabled and hostile and inCombat == false and not playerDead then
+    state.active = db.enabled and hostile and inCombat == false and not playerDead
+    if state.active then
       levelDiff, exactLevel = ns.GetLevelDiff(unit)
     end
 
     if levelDiff then
-      local estimate, lowest, highest = ns.MeasureMob(unit, state, px, py, now)
+      state.cls = ns.Plain(UnitClassification(unit))
+      local estimate, lowest, highest = ns.MeasureMob(unit, state, px, py, now, playerSpeed)
       if estimate and state.estimate and estimate < state.estimate - APPROACH_STEP then
         state.approachedAt = now -- you and the mob got closer (a real pull happens while closing in)
       end
       state.estimate, state.lowest, state.highest = estimate, lowest, highest
       state.levelDiff, state.exactLevel, state.time = levelDiff, exactLevel, now
       if estimate then
-        local radius = ns.PredictRadius(levelDiff)
+        local radius = ns.PredictRadius(levelDiff, state.cls)
         local shownRadius = ns.GetShownRadius(radius, looting, stealthed)
-        local fill = ns.GetFill(estimate, shownRadius)
+        -- An open-ended or incomplete bracket is not a distance. Never
+        -- use its lower endpoint to fire a warning or label the HUD.
+        local bounded = state.hi and state.lo and state.hi - state.lo <= 5
+        state.incomplete = not bounded
+        local fill = bounded and ns.GetFill(estimate, shownRadius) or 0
         state.fill, state.shownRadius = fill, shownRadius
         -- the most dangerous mob is the one deepest inside its radius, or closest to it
         if fill > 0 and (not danger or estimate - shownRadius < danger.estimate - danger.shownRadius) then
@@ -94,18 +123,24 @@ local function UpdateAll()
           debugTarget = { state = state, radius = radius, shownRadius = shownRadius, fill = fill }
         end
       else
+        state.full = false
         ns.HideBar(overlay)
       end
     else
+      state.full = false
       -- the last measurement stays: LearnFromPulls still needs it
       ns.HideBar(overlay)
     end
   end
 
   ns.CheckPendingPull(now)
-  ns.LearnFromPulls(pulls, now)
+  local watch = ns.ObserveDungeonPacks(pulls, now)
+  ns.LearnFromPulls(pulls, now, watch, unitState)
+  ns.WatchLinks(pulls, unitState, now)
   ns.RememberPlayerState()
+  ns.UpdateLinks(unitState, bars, IsFocus, now)
   ns.UpdateHud(danger)
+  ns.CaptureApproach(unitState, now, playerSpeed)
 
   if db.debug then
     ns.UpdateDebug(debugTarget, {
@@ -142,6 +177,7 @@ local function RemoveUnit(unit)
   local overlay = bars[unit]
   if overlay then
     overlay:Hide()
+    ns.SetBarFriends(overlay, 0)
   end
   local state = unitState[unit]
   if state then
@@ -202,6 +238,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, ...)
   elseif event == "ADDON_LOADED" then
     if arg1 == addonName then
       ns.LoadSettings()
+      ns.FitLinks()
       ns.FitModel()
       ns.CreateOptions()
       ns.CreateMinimapButton()
@@ -227,6 +264,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, ...)
   elseif event == "CHAT_MSG_ADDON" then
     ns.OnAddonMessage(arg1, ...)
   elseif event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
+    if event == "PLAYER_ENTERING_WORLD" and ns.db then ns.CancelLearning() end
     ns.AnnounceVersion()
   end
 end)

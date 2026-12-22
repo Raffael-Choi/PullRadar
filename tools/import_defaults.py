@@ -8,6 +8,7 @@ pulls; the model skips them too). Existing built-in samples are replaced.
 
 import re
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,8 +22,20 @@ MIN_PULL_DISTANCE = 3  # as in Learning.lua
 def parse(export: str):
     """Returns the pulls of an export as (ld, d, lo, hi) tuples."""
     export = "".join(export.split())
+    if export.startswith("PR2:"):
+        _, checksum, body = export.split(":", 2)
+        if f"{zlib.adler32(body.encode()):08x}" != checksum or len(body.split("|")) != 11:
+            raise ValueError("invalid PR2 data")
+        # Carry forward ordinary outdoor pulls only. Instance/elite observations
+        # are not a population-wide prior.
+        entries = [item.split(",") for item in body.split("|")[0].split(";") if item]
+        export = "PR1:" + ";".join(
+            f"{int(ld)},{float(d):.1f},{float(lo):.1f},{float(hi):.1f}"
+            for ld, d, lo, hi, cls, legacy in entries
+            if bytes.fromhex(cls) in (b"", b"normal") and legacy == "0"
+        )
     if not export.startswith("PR1:"):
-        raise ValueError("not a PullRadar export (it must start with PR1:)")
+        raise ValueError("not a PullRadar export (expected PR1 or PR2)")
     pulls_part = export[4:].split("|", 1)[0]
     samples = []
     for entry in filter(None, pulls_part.split(";")):
@@ -30,7 +43,7 @@ def parse(export: str):
         if not match:
             continue
         ld, d, lo, hi = int(match[1]), float(match[2]), float(match[3]), float(match[4])
-        if -60 <= ld <= 60 and 0 <= lo <= d <= hi <= 100 and d >= MIN_PULL_DISTANCE:
+        if -60 <= ld <= 60 and 0 <= lo <= d <= hi <= 45 and d >= MIN_PULL_DISTANCE:
             samples.append((ld, d, lo, hi))
     if not samples:
         raise ValueError("no pulls found in the export")

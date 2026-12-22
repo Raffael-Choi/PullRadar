@@ -23,6 +23,10 @@ LOCALES = ["deDE", "frFR", "esES", "esMX", "itIT", "ptBR", "ruRU", "koKR", "zhCN
 SCENARIOS = [
     ("test_pullradar.lua", None),
     ("test_features.lua", None),
+    ("test_links.lua", None),
+    ("test_patrol.lua", None),
+    ("test_dungeon.lua", None),
+    ("test_regressions.lua", None),
     ("test_startup.lua", "learned"),
     ("test_startup.lua", "custombase"),
     ("test_startup.lua", "brokenpanel"),
@@ -55,6 +59,8 @@ def check_toc(files):
     icon = re.search(r"^## IconTexture: Interface\\AddOns\\PullRadar\\(.+)$", toc, re.M)
     if not icon or not (ROOT / (icon.group(1).replace("\\", "/") + ".tga")).is_file():
         problems.append("IconTexture does not point to an existing .tga")
+    if not (ROOT / "Media" / "Chain.tga").is_file():
+        problems.append("missing dungeon pack icon")
     listed = {p.name for p in files}
     for path in sorted((ROOT / "Locales").glob("*.lua")):
         if path.name not in listed:
@@ -83,6 +89,8 @@ def check_import_defaults():
         chunk("PullRadar", ns)
         if len(ns.BUILTIN_SAMPLES) != 2 or ns.BUILTIN_SAMPLES[2].hi != 10.0:
             problems.append("import_defaults.update produced the wrong samples")
+        if not ns.BUILTIN_PACKS or not list(ns.BUILTIN_PACKS.items()):
+            problems.append("import_defaults.update lost the dungeon pack presets")
     try:
         tool.parse("hello")
         problems.append("import_defaults.parse accepted an invalid export")
@@ -91,12 +99,13 @@ def check_import_defaults():
     return problems
 
 
-def run(test_file, scenario, files):
+def run(test_file, scenario, files, seed=None):
     lua = luajit21.LuaRuntime()
     g = lua.globals()
     g.ADDON_NAME = "PullRadar"
     g.ADDON_FILES = lua.table_from([str(p).replace("\\", "/") for p in files])
     g.SCENARIO = scenario
+    g.TEST_SEED = seed
     lua.execute((TESTS / "wow_stubs.lua").read_text(encoding="utf-8"))
     lua.execute((TESTS / test_file).read_text(encoding="utf-8"))
     return list(g.RESULTS.values())
@@ -119,6 +128,16 @@ def main():
             print(line)
             if line.startswith("FAIL"):
                 failed = True
+    if "--seeds" in sys.argv:
+        for name in ("test_pullradar.lua", "test_features.lua", "test_links.lua", "test_patrol.lua", "test_dungeon.lua"):
+            failures = 0
+            for seed in range(1, 26):
+                for line in run(name, None, files, seed):
+                    if line.startswith("FAIL"):
+                        print(f"{name} seed {seed}: {line}")
+                        failures += 1
+            print(f"{name}: 25 seeds, {failures} failures")
+            failed |= failures > 0
     print("ALL PASSED" if not failed else "SOME TESTS FAILED")
     sys.exit(1 if failed else 0)
 

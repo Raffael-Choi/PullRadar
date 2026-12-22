@@ -265,8 +265,8 @@ local function AddChart(page)
     for diff in pairs(columns) do
       highest = math.max(highest, ns.PredictRadius(diff))
     end
-    for _, sample in ipairs(ns.db.samples) do
-      own[sample.ld] = true
+    for _, sample in ipairs(ns.data.samples) do
+      if not sample.excluded and sample.d >= 3 then own[sample.ld] = true end
     end
     for diff, column in pairs(columns) do
       local radius = ns.PredictRadius(diff)
@@ -304,7 +304,10 @@ local function AddRecent(page)
     local shown, log = 0, ns.db.log
     for i = #log, 1, -1 do
       local entry = log[i]
-      if shown < RECENT_PULLS and RECENT_RESULTS[entry.res] and entry.d and entry.ld then
+      if shown == RECENT_PULLS then break end
+      local sameProfile = (entry.dungeon == true) == (ns.data == ns.db.dungeon)
+      if sameProfile and not entry.forgotten and not entry.excluded
+          and RECENT_RESULTS[entry.res] and entry.d and entry.ld then
         shown = shown + 1
         local line = lines[shown]
         line.mob:SetText(entry.mob or "?") -- (the game hides names inside instances)
@@ -374,6 +377,7 @@ local function AddBarPreview(page)
   AddPreview(page, bar, function(fill)
     ns.ApplyBarLayout(bar)
     ns.SetBarYards(bar, (1 - fill) * ns.db.leadDistance)
+    ns.SetBarFriends(bar, ns.db.showLinks and 2 or 0, true)
   end)
 end
 
@@ -413,6 +417,7 @@ local function BuildPages()
   page = AddPage(L.SECTION_DISPLAY)
   AddCheck(page, "enabled", L.OPT_ENABLED, L.OPT_ENABLED_TIP)
   AddCheck(page, "focusOnly", L.OPT_FOCUS, L.OPT_FOCUS_TIP)
+  AddCheck(page, "showLinks", L.OPT_LINKS, L.OPT_LINKS_TIP)
   if ns.GetLosState() then
     AddCheck(page, "los", L.OPT_LOS, L.OPT_LOS_TIP, nil, function() return ns.GetLosState() == "on" end, ns.SetLos)
   end

@@ -7,15 +7,16 @@ local L = ns.L
 local dialog, title, editBox, importButton
 
 -- Prints what an import did. Returns true if the text was a valid export.
-function ns.ReportImport(pulls, safes)
+function ns.ReportImport(pulls, safes, extra)
   if not pulls then
-    ns.Print(L.IMPORT_INVALID)
+    ns.Print(safes == "full" and L.IMPORT_FULL or L.IMPORT_INVALID)
     return false
   end
-  if pulls == 0 and safes == 0 then
+  if pulls == 0 and safes == 0 and (extra or 0) == 0 then
     ns.Print(L.IMPORT_NOTHING_NEW)
   else
     ns.Print(string.format(L.IMPORTED, pulls, safes))
+    if extra and extra > 0 then ns.Print(string.format(L.IMPORT_EXTRA, extra)) end
   end
   return true
 end

@@ -8,9 +8,14 @@
 --   Range.lua     coarse distance from range items (5-yard steps)
 --   Tracker.lua   fine distance: your own position and a particle filter per mob, or the
 --                 timing of the 5-yard marks where your position is hidden (instances)
+--   Data.lua      saved measurements, migration and profile selection
+--   Transfer.lua  validated, versioned exports and imports
 --   Learning.lua  aggro radius model that learns from pulls, non-pulls and walk-bys
 --   Loot.lua      looting, opening and gathering: the extra distance mobs notice you from
 --   Stealth.lua   stealth: the shorter distance mobs notice you from then
+--   Patrol.lua    recognize groups that move together across range marks
+--   Dungeon.lua   anonymous dungeon groups from range checks and local pull history
+--   Links.lua     mobs that come along when you pull one nearby
 --   BarStyle.lua  how the bars look: texture, frame, glow
 --   Bar.lua       the bar on the nameplate, warning sound and flash
 --   Windows.lua   where the extra bar is, and moving it (/pr move)
@@ -28,7 +33,7 @@ local addonName, ns = ...
 
 ns.name = addonName
 ns.TITLE = "|cff33d6a0Pull|rRadar"
-ns.DB_VERSION = 1
+ns.DB_VERSION = 2
 
 ns.DEFAULTS = {
   enabled = true,
@@ -43,6 +48,7 @@ ns.DEFAULTS = {
   barLength = 90,        -- size of the bars above nameplates, in pixels
   barThickness = 10,
   showYards = false,     -- yards left until a mob attacks, next to its bar
+  showLinks = true,      -- "+2" next to a mob that brings two others along
   scale = 1,
   offsetY = 6,           -- bar height above the nameplate
   focusOnly = false,     -- only show bars for your target and mouseover
@@ -112,24 +118,11 @@ function ns.Flag(value)
 end
 
 function ns.LoadSettings()
-  PullRadarDB = PullRadarDB or {}
-  local saved = PullRadarDB
-  saved.dbVersion = ns.DB_VERSION
-  saved.barWidth, saved.barHeight = nil, nil -- (until 1.0.1)
-  for key, value in pairs(ns.DEFAULTS) do
-    if saved[key] == nil then
-      saved[key] = value
-    end
-  end
-  saved.samples = saved.samples or {}  -- learned pulls: { ld, d, lo, hi }
-  saved.safe = saved.safe or {}        -- learned non-pulls: { ld, d } = no pull at distance d
-  saved.passes = saved.passes or {}    -- learned walk-bys: { ld, d } = a mob let you pass at distance d
-  saved.loot = saved.loot or {}        -- pulls while looting, opening or gathering: { ld, d, lo, hi }
-  saved.stealth = saved.stealth or {}  -- pulls while stealthed: { ld, d, lo, hi }
-  saved.windows = saved.windows or {}  -- where you moved the extra bar and the options: [name] = { x, y }
-  saved.log = saved.log or {}          -- pull log for analysis (Log.lua)
-  saved.minimap = saved.minimap or { hide = false }  -- LibDBIcon keeps position and visibility here
-  ns.db = saved
+  if type(PullRadarDB) ~= "table" then PullRadarDB = {} end
+  ns.db = PullRadarDB
+  ns.PrepareData(ns.db)
+  ns.LoadDungeonPacks(ns.db.dungeon)
+  ns.data = ns.InDungeon() and ns.db.dungeon or ns.db
 end
 
 function ns.ResetSettings()

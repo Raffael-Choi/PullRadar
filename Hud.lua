@@ -1,5 +1,6 @@
 -- Warning bar at a fixed place on the screen (/pr hud, off by default): shows the most
--- dangerous mob nearby, its name and how many yards are left until the bar is full.
+-- dangerous mob nearby, its name, how many yards are left until the bar is full and how many
+-- other mobs come along.
 
 local _, ns = ...
 local L = ns.L
@@ -10,13 +11,9 @@ local MOVING_FILL = 0.7           -- how full the bar is while you move it
 
 local bar
 
--- Text on the bar: with an outline, to be readable on any color.
 local function CreateText(hudBar)
   local text = hudBar.top:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  local font, size = text:GetFont()
-  if font then
-    text:SetFont(font, size, "OUTLINE")
-  end
+  ns.SetOutline(text)
   return text
 end
 
@@ -78,7 +75,10 @@ function ns.UpdateHud(danger)
     end
     ns.SetBarTarget(bar, danger.fill)
     bar.nameText:SetText(ns.Plain(UnitName(danger.unit)) or "")   -- (hidden in instances)
-    bar.yardsText:SetText(ns.YardsText(danger.estimate - danger.shownRadius))
+    local yards, friends = ns.YardsText(danger.estimate - danger.shownRadius), danger.friends and #danger.friends or 0
+    danger.hudCount = friends
+    local icon = danger.dPack and danger.dPack.source=="static" and ns.CHAIN_ICON or ""
+    bar.yardsText:SetText(friends > 0 and icon .. string.format("|cffffd100+%d|r  %s", friends, yards) or yards)
   else
     ns.HideBar(bar)
   end

@@ -10,7 +10,7 @@ local QUANTILE = 0.75        -- it covers this share of them (mobs see further a
 local MIN_SHARE = 0.1        -- safety limit, so a few odd pulls cannot hide the bars completely
 
 function ns.FitStealth()
-  local model, pulls = ns.model, ns.db.stealth
+  local model, pulls = ns.model, ns.data.stealth
   model.stealth = #pulls
   model.stealthShare = 1
   if #pulls < MIN_SAMPLES then
@@ -18,7 +18,7 @@ function ns.FitStealth()
   end
   local shares = {}
   for i, pull in ipairs(pulls) do
-    shares[i] = pull.d / ns.PredictRadius(pull.ld)
+    shares[i] = pull.d / ns.PredictRadius(pull.ld, pull.cls)
   end
   table.sort(shares)
   model.stealthShare = Clamp(shares[math.ceil(#shares * QUANTILE)], MIN_SHARE, 1)

@@ -9,7 +9,7 @@ local function check(cond, msg)
     RESULTS[#RESULTS + 1] = "FAIL: " .. msg
   end
 end
-math.randomseed(11)
+math.randomseed(TEST_SEED or 11)
 
 local origCreateFrame = CreateFrame
 function CreateFrame(t, n, parent)
